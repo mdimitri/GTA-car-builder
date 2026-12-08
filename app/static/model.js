@@ -1,4 +1,4 @@
-// The game model page: size and wheels, outlines, detail brush, build and export.
+// The game model page: size and wheels, outlines, then build and export with the detail brush.
 import { h, api, action, toast, when, help, field, stepsNav, viewerTools, erase } from './util.js';
 import { s, stage } from './draw.js';
 import { outlineEditor, elementsOf } from './outlines.js';
@@ -41,7 +41,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
   let editor = null;
   let viewer = null;
   let shownUrl = '';
-  let heat = false;
+  let brushing = false; // painting detail on the prepared mesh, in the build step
+  let brushRound = 0;   // the newest brush panel; answers for an older one are dropped
   let correcting = false; // moving parts on the low-poly model, in the build step
   let stopWatching = null;
   let savingSliders = Promise.resolve();
@@ -51,7 +52,9 @@ export async function modelPage(id, { show, onCleanup, current }) {
   const viewerTitle = h('h2', {}, '3D view');
   const legend = h('div', { class: 'legend' });
   legend.hidden = true;
-  const viewerPanel = h('div', { class: 'panel' }, viewerTitle, viewerBox, legend, viewerTools(() => viewer, 'x'));
+  let surfaceChanged = () => {};
+  const tools = viewerTools(() => viewer, 'x', { onSurface: () => surfaceChanged() });
+  const viewerPanel = h('div', { class: 'panel' }, viewerTitle, viewerBox, legend, tools);
   const body = h('div', {});
   const tabs = h('div', {});
   const layout = h('div', {}, body, h('div', { class: 'sticky' }, viewerPanel));
@@ -245,7 +248,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
   function outlinesTab() {
     getEditor();
     body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Windows, lamps, bumpers and lines'), editor.root),
-      nextButton('detail', 'Next: paint where detail matters →'));
+      nextButton('build', 'Next: build the model →'));
     requestAnimationFrame(editor.redraw);
     view3d(`/api/models/${id}/view.glb?s=${model.stamp}`, 'The elements on the car', { flat: true, elements: true });
   }
@@ -265,7 +268,10 @@ export async function modelPage(id, { show, onCleanup, current }) {
   };
   const brush = { mode: 'more', radius: null, strength: null };
 
-  function detailTab() {
+  // Painting inside the build step: paint, rebuild, look at the error, paint again.
+  function showBrush(panel) {
+    const round = ++brushRound;
+    const mine = () => round === brushRound && brushing && tab === 'build' && current();
     brush.radius = brush.radius || slider(0.02, 0.5, 0.01, 0.12, 'm');
     brush.strength = brush.strength || slider(0.1, 1, 0.05, 1, '');
     const status = h('span', { class: 'muted' });
@@ -276,18 +282,18 @@ export async function modelPage(id, { show, onCleanup, current }) {
     drawModes();
     let handle = null;
     const wipe = h('button', { onclick: () => { if (handle && confirm('Remove all painted detail of this model?')) handle.clear(); } }, 'Clear all');
-    // ---- the error of the newest build, as a guide for the brush
+    // ---- the error of the newest build, as a guide for the brush (Surface: error heat map)
     let errors = null;
     let beforeSuggestion = null;
-    const showError = h('input', { type: 'checkbox' });
     const errorNote = h('div', { class: 'muted' });
     const errorLegend = h('div', {});
+    const showError = h('input', { type: 'checkbox', checked: tools.surface() === 'error' && model.builds.length > 0 });
     const loadErrors = async () => {
       errors = errors || await api(`models/${id}/errormap`);
       return errors;
     };
     const drawError = () => {
-      if (!handle) return;
+      if (!handle || !mine()) return;
       handle.heat(showError.checked ? errors : null);
       errorLegend.replaceChildren(...(showError.checked && errors ? [
         h('div', { class: 'legend-bar', style: `background:${HEAT}` }),
@@ -295,7 +301,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         h('div', { class: 'muted' }, `How far build ${errors.build} is from the detailed mesh. Grey is cut away for the wheels. Purple: painted "more detail"; white: "less".`),
       ] : []));
     };
-    showError.addEventListener('change', action(async () => {
+    const refreshError = action(async () => {
       try {
         if (showError.checked) await loadErrors();
       } catch (error) {
@@ -303,13 +309,22 @@ export async function modelPage(id, { show, onCleanup, current }) {
         throw error;
       }
       drawError();
-    }));
+    });
+    showError.addEventListener('change', () => {
+      tools.setSurface(showError.checked ? 'error' : 'original');
+      refreshError();
+    });
+    surfaceChanged = () => {
+      showError.checked = tools.surface() === 'error' && model.builds.length > 0;
+      refreshError();
+    };
     const undoSuggestion = h('button', { onclick: () => { handle.set(beforeSuggestion); undoSuggestion.hidden = true; } }, 'Undo the suggestion');
     undoSuggestion.hidden = true;
     const suggest = h('button', { onclick: action(async () => {
       if (!handle) return;
       const data = await loadErrors();
       showError.checked = true;
+      tools.setSurface('error');
       // "more" from the worst third upwards, full from the worst 3 %; areas painted "less" are left alone
       const sorted = data.mm.filter((mm) => mm >= 0).sort((a, b) => a - b);
       const at = (share) => sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
@@ -326,26 +341,60 @@ export async function modelPage(id, { show, onCleanup, current }) {
       handle.set(next);
       drawError();
       undoSuggestion.hidden = false;
-      errorNote.textContent = `Painted "more detail" on ${count} vertices that are more than ${low.toFixed(1)} mm off. Build again to see the effect.`;
+      errorNote.textContent = `Painted "more detail" on ${count} vertices that are more than ${low.toFixed(1)} mm off. Rebuild to see the effect.`;
     }) }, 'Paint where the error is high');
 
-    body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Where the triangles should go'),
-      h('p', { class: 'muted' }, 'Paint on the 3D view below: left button paints, right button turns, wheel zooms. Both sides are painted together. '
+    const latest = model.builds[0];
+    const rebuild = h('button', { class: 'primary big' }, 'Rebuild low-poly model');
+    rebuild.addEventListener('click', action(async () => {
+      rebuild.textContent = 'Building…';
+      rebuild.disabled = true;
+      try {
+        if (editor) await editor.flush();
+        await savingSliders;
+        await savingPaint;
+        await api(`models/${id}/build`, { method: 'POST', json: {} });
+        await reload();
+        if (mine()) buildTab(); // still painting: the error map is now that of the new build
+      } finally { rebuild.textContent = 'Rebuild low-poly model'; rebuild.disabled = false; }
+    }));
+    // look at the result without leaving the brush
+    let result = false;
+    const look = h('button', {}, 'Look at the low-poly result');
+    look.addEventListener('click', action(async () => {
+      result = !result;
+      look.textContent = result ? 'Back to painting' : 'Look at the low-poly result';
+      if (result) {
+        await savingPaint;
+        handle = null;
+        surfaceChanged = () => showBuild(latest);
+        showBuild(latest);
+      } else buildTab();
+    }));
+    look.disabled = !latest;
+
+    panel.replaceChildren(
+      h('div', { class: 'row actions' }, rebuild, look,
+        h('button', { onclick: action(async () => { await savingPaint; brushing = false; buildTab(); }) }, 'Done')),
+      h('div', { class: 'muted' }, latest ? `Build ${latest.id}: ${latest.report.triangles_total} triangles`
+        + (latest.report.error ? `, mean error ${latest.report.error.mean_mm} mm, max ${latest.report.error.max_mm} mm` : '') : 'Not built yet.'),
+      h('p', { class: 'muted' }, 'Paint on the 3D view: left button paints, right button turns, wheel zooms. Both sides are painted together. '
         + 'The next build spends more triangles on red areas and fewer on blue ones; "Detail brush effect" in the build settings sets how much.'),
       h('div', { class: 'row' }, modes, wipe, status),
       h('div', { class: 'row' }, h('label', {}, 'Radius', brush.radius.root), h('label', {}, 'Strength', brush.strength.root)),
-      model.builds.length
-        ? h('div', { class: 'row' }, h('label', {}, showError, 'show the error heat map of the newest build'), suggest, undoSuggestion,
-          help('The heat map shows where the low-poly model strays from the detailed mesh. Paint those places yourself, or let the button do it and correct the result.'))
-        : h('div', { class: 'muted' }, 'Build the model once to get an error heat map that shows where detail is missing.'),
+      latest
+        ? h('div', { class: 'row' }, h('label', {}, showError, 'show the error heat map'), suggest, undoSuggestion,
+          help('Shows where the low-poly model strays from the detailed mesh (the same as Surface: error heat map under the 3D view). Paint those places yourself, or let the button do it and correct the result.'))
+        : h('div', { class: 'muted' }, 'Rebuild once to get an error heat map that shows where detail is missing.'),
       errorLegend, errorNote,
-      model.painting_outdated ? h('div', { class: 'warn' }, 'Earlier painting belongs to another size or orientation and is not used.') : null),
-      nextButton('build', 'Next: build the model →'));
+      ...(model.painting_outdated ? [h('div', { class: 'warn' }, 'Earlier painting belongs to another size or orientation and is not used.')] : []));
+    legend.hidden = true;
     viewerTitle.textContent = 'Detail brush on the prepared mesh';
     shownUrl = '';
     (async () => {
+      await savingPaint;
       const data = await api(`models/${id}/paintmesh`);
-      if (!(await ensureViewer()) || tab !== 'detail') return;
+      if (!(await ensureViewer()) || !mine() || result) return;
       viewer.guides(null);
       const count = (weights) => `${weights.filter((w) => w > 0).length} vertices more, ${weights.filter((w) => w < 0).length} less`;
       status.textContent = count(data.weights);
@@ -369,8 +418,22 @@ export async function modelPage(id, { show, onCleanup, current }) {
           });
         },
       });
+      refreshError();
     })().catch((error) => toast(error.message, true));
   }
+
+  function brushPanel() {
+    const panel = h('div', {});
+    if (brushing) showBrush(panel);
+    else {
+      panel.append(h('div', { class: 'row' },
+        h('button', { class: 'primary', onclick: () => { brushing = true; correcting = false; buildTab(); } }, 'Paint detail'),
+        h('span', { class: 'muted' }, model.painted_vertices ? `${model.painted_vertices} vertices painted` : 'nothing painted'),
+        help('Paint where the next build should spend more or fewer triangles, rebuild, check the error and paint again.')));
+    }
+    return h('div', { class: 'panel' }, h('h2', {}, 'Detail brush'), panel);
+  }
+
 
   // ------------------------------------------------ build and export
   function reportBlock(build) {
@@ -388,7 +451,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
   }
 
   function showBuild(build) {
-    const map = heat && build.report.error;
+    const map = tools.surface() === 'error' && build.report.error;
     legend.hidden = !map;
     if (map) {
       const scale = build.report.error.scale_mm;
@@ -630,7 +693,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
 
   function correctPanel(build) {
     const panel = h('div', {});
-    const start = h('button', { class: 'primary', onclick: () => { correcting = true; buildTab(build); } }, 'Find and correct parts on this model');
+    const start = h('button', { class: 'primary', onclick: () => { correcting = true; brushing = false; buildTab(build); } }, 'Find and correct parts on this model');
     if (correcting) showCorrecting(build, panel).catch((error) => toast(error.message, true));
     else panel.append(h('div', { class: 'row' }, start, help('Shows the windows, lamps and other parts on the low-poly car. Find them automatically, drag their points, then rebuild.')));
     return h('div', { class: 'panel' }, h('h2', {}, 'Parts'), panel);
@@ -639,6 +702,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
   function buildTab(chosen = null) {
     stopCorrecting();
     drawSteps();
+    brushRound += 1;
+    surfaceChanged = () => {};
     const build = chosen || model.builds[0] || null;
     const amount = h('input', { type: 'number', value: settings.vary_build, min: 0, max: 0.5, step: 0.05 });
     const run = (button, label, extra) => action(async () => {
@@ -677,15 +742,13 @@ export async function modelPage(id, { show, onCleanup, current }) {
       }
     }) }, 'Export');
 
-    const map = h('input', { type: 'checkbox', checked: heat });
-    map.addEventListener('change', () => { heat = map.checked; showBuild(build); });
-
     button.classList.add('big');
-    layout.className = correcting && build ? 'split correcting' : 'split';
-    body.replaceChildren(...(correcting && build ? [correctPanel(build)] : [
+    layout.className = brushing || (correcting && build) ? 'split correcting' : 'split';
+    body.replaceChildren(...(brushing ? [brushPanel()] : correcting && build ? [correctPanel(build)] : [
       h('div', { class: 'panel row' }, button, vary, h('label', {}, '±', amount), help('Build variation moves the surface settings by up to this share.'),
         model.painted_vertices ? h('span', { class: 'muted' }, `uses ${model.painted_vertices} painted vertices`) : null,
         model.spec.shapes.length ? null : h('span', { class: 'warn' }, 'No outlines drawn: the model will be all paint.')),
+      brushPanel(),
       build ? correctPanel(build) : null,
       colourPanel(),
       sliderPanel(() => buildTab(build)),
@@ -699,7 +762,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         h('img', { class: 'preview', src: `/api/builds/${build.id}/preview.jpg`, alt: 'two views of the built model' }),
         build.report.game ? null : h('div', { class: 'warn' }, 'Made before builds followed the game’s file layout: the game cannot read it. Build again.'),
         reportBlock(build),
-        build.report.error ? h('label', {}, map, 'error heat map in the 3D view (instead of the colours)') : null,
+        build.report.error ? h('div', { class: 'muted' }, 'To see the error on the model, choose Surface: error heat map under the 3D view.') : null,
         h('div', { class: 'row' }, h('a', { href: `/api/builds/${build.id}/model.glb` }, 'Download GLB'),
           h('a', { href: `/api/builds/${build.id}/manifest.json`, target: '_blank' }, 'Build record')),
         h('div', { class: 'row' }, h('label', {}, 'Export name', name), exportButton),
@@ -707,8 +770,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
         done) : null,
       model.builds.length > 1 ? compareTable(build) : null,
     ].filter(Boolean)));
+    if (brushing) return; // the brush draws its own mesh
     if (!build) showPrepared();
-    else if (!correcting) showBuild(build);
+    else if (!correcting) {
+      surfaceChanged = () => showBuild(build);
+      showBuild(build);
+    }
   }
 
   const go = action(async (key) => {
@@ -724,12 +791,13 @@ export async function modelPage(id, { show, onCleanup, current }) {
 
   function render() {
     stopCorrecting();
-    if (tab !== 'build') correcting = false;
+    if (tab !== 'build') { correcting = false; brushing = false; brushRound += 1; }
+    surfaceChanged = () => {};
     drawSteps();
-    // size and build: controls beside the 3D view; outlines and brush need the whole width
+    // size and build: controls beside the 3D view; outlines need the whole width
     layout.className = tab === 'size' || tab === 'build' ? 'split' : `stacked ${tab}`;
     legend.hidden = true;
-    ({ size: sizeTab, outlines: outlinesTab, detail: detailTab, build: () => buildTab() })[tab]();
+    ({ size: sizeTab, outlines: outlinesTab, build: () => buildTab() })[tab]();
   }
 
   function drawSteps() {
@@ -737,7 +805,6 @@ export async function modelPage(id, { show, onCleanup, current }) {
     tabs.replaceChildren(stepsNav([
       { key: 'size', label: 'Size and wheels', note: `${model.align.dims.length} m long` },
       { key: 'outlines', label: 'Outlines', note: count ? `${count} shape(s)` : 'none yet', done: count > 0 },
-      { key: 'detail', label: 'Detail brush', note: model.painted_vertices ? 'painted' : 'optional', done: model.painted_vertices > 0 },
       { key: 'build', label: 'Build and export', note: model.builds.length ? `${model.builds.length} build(s)` : 'not built', done: model.builds.length > 0 },
     ], tab, go));
   }

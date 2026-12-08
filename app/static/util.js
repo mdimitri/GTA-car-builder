@@ -170,14 +170,16 @@ function gameTools(changed) {
 
 // View buttons, drawing style, surface and light of a 3D viewer. ahead: the axis the car's nose points along.
 // The returned element has apply(viewer), to be called on a newly made viewer.
-export function viewerTools(viewer, ahead) {
+export function viewerTools(viewer, ahead, { onSurface } = {}) {
   const select = (options, value) => {
     const el = h('select', {}, options.map(([key, label]) => h('option', { value: key }, label)));
     el.value = value;
     return el;
   };
   const show = select([['shaded', 'shaded'], ['edges', 'shaded + edges'], ['wire', 'wireframe']], drawing.show);
-  const look = select(LOOK_NAMES, drawing.look);
+  // the error heat map only where the page can show one
+  const look = select(onSurface ? [...LOOK_NAMES, ['error', 'error heat map']] : LOOK_NAMES, drawing.look);
+  if (!look.value) look.value = 'original';
   const facets = h('input', { type: 'checkbox', checked: drawing.facets });
   const light = h('button', { class: `small${drawing.light.on ? ' on' : ''}`, 'aria-pressed': String(drawing.light.on),
     'data-tip': 'A lamp that stays put while you turn the car; move it to run highlights over the surface' }, 'Light');
@@ -206,7 +208,8 @@ export function viewerTools(viewer, ahead) {
     target.game(drawing.game, (shown) => { gameRow.hidden = !shown; });
   }
   show.addEventListener('change', () => { drawing.show = show.value; apply(viewer()); });
-  look.addEventListener('change', () => { drawing.look = look.value; apply(viewer()); });
+  const chooseSurface = (value) => { drawing.look = value; look.value = value; apply(viewer()); };
+  look.addEventListener('change', () => { chooseSurface(look.value); if (onSurface) onSurface(); });
   facets.addEventListener('change', () => { drawing.facets = facets.checked; apply(viewer()); });
   spin.addEventListener('change', () => { drawing.light.spin = spin.checked; apply(viewer()); });
   light.addEventListener('click', () => {
@@ -233,6 +236,8 @@ export function viewerTools(viewer, ahead) {
     legend);
   legend.hidden = drawing.look !== 'parts';
   root.apply = apply;
+  root.surface = () => look.value;
+  root.setSurface = chooseSurface;
   return root;
 }
 

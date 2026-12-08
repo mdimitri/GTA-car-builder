@@ -14,7 +14,7 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
 ## Use
 
 A vehicle page has three numbered steps (photo and cutout, shape, game model) and a game model has four (size and
-wheels, outlines, detail brush, build and export). A tick marks a step that has something in it. Hover a **?** for what
+wheels, outlines, build and export). A tick marks a step that has something in it. Hover a **?** for what
 a control does. The 3D views have buttons for the 3/4, front, side, rear and top view and can show shading, shading with the triangle edges, or wireframe.
 To check a mesh, **Surface** swaps its look for clay, glossy paint, zebra reflection stripes, a checker of equal
 squares, direction colours, or an inside-out check (back sides red); **flat facets** shows each triangle flat.
@@ -46,10 +46,10 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      side, front and rear views with a metre grid. **Add** puts ready-made windows,
      lamps, indicators, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
-   - **Detail brush**: paint "more detail" or "less detail" on the mesh; both sides are painted together and the next
-     build moves triangles accordingly. After a first build, **show the error heat map** colours the brush mesh by how far that build
-     strays from the detailed one, and **Paint where the error is high** paints "more detail" on the worst places, to be
-     corrected by hand.
+   - **Detail brush** (in Build and export, **Paint detail**): paint "more detail" or "less detail" on the mesh; both
+     sides are painted together. **Rebuild low-poly model** is right there, so painting, rebuilding and checking repeat
+     without leaving. **Surface: error heat map** under the 3D view colours the mesh by how far the newest build strays
+     from the detailed one, and **Paint where the error is high** paints the worst places, to be corrected by hand.
    - **Build and export**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
      pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, limits on the longest triangle edge and sharpest corner (off at 0), shading,
      denoising (10 % by default) and panel flattening (off by default) each also takes an exact number, and all are saved per model. **Build variation** builds
