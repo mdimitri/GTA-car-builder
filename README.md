@@ -98,6 +98,7 @@ proposal yours; finding parts again never changes your own shapes. **Remove the 
 The positions "cars usually have" are averages measured on the game's own car layouts.
 
 Handles, mirrors, wipers and the exhaust are built as small clean shapes (they cost part of the triangle budget).
+Mirrors are off unless **Add door mirrors** is ticked under *Build settings*.
 Every part of a build is tagged in the file for the game to use if it wants to; see
 [docs/CAR_PARTS.md](docs/CAR_PARTS.md). The 3D surface **part colours** shows the tags.
 

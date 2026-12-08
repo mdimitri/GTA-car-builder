@@ -405,9 +405,11 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const note = h('span', { class: 'muted' });
     const groups = new Map();
     for (const p of model.build_params) {
-      const control = slider(p.min, p.max, p.step, model.build_values[p.name], p.unit);
+      const flag = p.kind === 'flag';
+      const box = flag ? h('input', { type: 'checkbox', checked: Boolean(model.build_values[p.name]) }) : null;
+      const control = flag ? { root: box, input: box } : slider(p.min, p.max, p.step, model.build_values[p.name], p.unit);
       control.input.addEventListener('change', () => {
-        const value = Number(control.input.value);
+        const value = flag ? Number(control.input.checked) : Number(control.input.value);
         model.build_values[p.name] = value;
         note.textContent = 'Saving…';
         savingSliders = savingSliders.then(async () => {
@@ -422,7 +424,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
       });
       if (!groups.has(p.group)) groups.set(p.group, []);
       groups.get(p.group).push(h('span', {}, p.label, ' ', help(p.help)), h('span', {}, control.root,
-        h('span', { class: 'muted default' }, `default ${model.build_defaults[p.name]}`)));
+        h('span', { class: 'muted default' }, `default ${flag ? (model.build_defaults[p.name] ? 'on' : 'off') : model.build_defaults[p.name]}`)));
     }
     const reset = h('button', { onclick: action(async () => {
       await savingSliders;

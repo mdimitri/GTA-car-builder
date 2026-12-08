@@ -17,6 +17,9 @@ PARAMS = (
        "A build with more triangles than this fails its checks.", "int", False, "Budget"),
     _p("wheel_segments", "Wheel sides", "sides", 8, 32, 1, 12,
        "Corners of each round wheel. More sides take triangles away from the body.", "int", False, "Budget"),
+    _p("add_mirrors", "Add door mirrors", "", 0, 1, 1, 0,
+       "Build a clean door mirror on each side where the outlines have one. Off: no mirrors are added.",
+       "flag", False, "Budget"),
     _p("coarse_faces", "Coarse face count", "faces", 4000, 60000, 1000, 14000,
        "First fast reduction of the half body before the careful pass. More keeps detail but is slower.", "int"),
     _p("boundary_weight", "Boundary weight", "x", 0, 200, 1, 40,
@@ -77,5 +80,5 @@ def check(values):
             raise ValueError(f"{name}: must be a number")
         if not math.isfinite(number) or not spec["min"] <= number <= spec["max"]:
             raise ValueError(f"{name}: must be from {spec['min']} to {spec['max']}")
-        out[name] = int(round(number)) if spec["kind"] == "int" else number
+        out[name] = int(round(number)) if spec["kind"] in ("int", "flag") else number
     return out

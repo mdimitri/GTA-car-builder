@@ -210,13 +210,13 @@ def header(path):
 
 
 class TaggedBuildTests(unittest.TestCase):
-    def build(self, shapes, name):
+    def build(self, shapes, name, **options):
         half_v, half_f = car_half(extras=False)
         half_v = half_v.copy()
         half_v[half_v[:, 2] <= align.SEAM, 2] = 0.0
         path = Path(self.folder.name) / name
         report = build.build(half_v, half_f, WHEELS, specs.validate({"schema": 1, "shapes": shapes}),
-                             {"target": 3000, "limit": 6000, "wheel_segments": 12, "paint": [150, 40, 40]}, path)
+                             {"target": 3000, "limit": 6000, "wheel_segments": 12, "paint": [150, 40, 40], **options}, path)
         return report, path
 
     def setUp(self):
@@ -227,7 +227,9 @@ class TaggedBuildTests(unittest.TestCase):
         parts = detect.detect(views_of(*car_half()), WHEELS, log=lambda text: None)["parts"]
         parts += [{"kind": "arch_trim", "view": "side", "points": detect.arch_points(1.25, 0.31, 0.37, 0.43)},
                   {"kind": "window_trim", "view": "side", "points": detect.rect(-1.0, 0.86, 0.7, 0.9)}]
-        report, path = self.build(parts, "car.glb")
+        _, plain = self.build(parts, "default.glb")  # mirrors are added only on request
+        self.assertNotIn("mirror", {a["part"] for a in header(plain)["asset"]["extras"]["anchors"]})
+        report, path = self.build(parts, "car.glb", add_mirrors=1)
         nodes = read_glb(path)
         document = header(path)
         self.assertIn("body", nodes)

@@ -333,7 +333,8 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     weights: painted detail weight per vertex of half_v, or None. heat_path: where to write the error heat map.
     """
     p = {**params.defaults(), **{k: v for k, v in options.items() if k in params.BY_NAME}}
-    added = [s for s in spec["shapes"] if s["kind"] in specs.ADDED_KINDS]
+    added = [s for s in spec["shapes"] if s["kind"] in specs.ADDED_KINDS
+             and (s["kind"] != "mirror" or p["add_mirrors"])]  # mirrors only on request
     numbers = [i for i, s in enumerate(spec["shapes"], 1) if s["kind"] not in specs.ADDED_KINDS]
     shapes = [spec["shapes"][i - 1] for i in numbers]  # the ones cut into the body
     segments = int(p["wheel_segments"])
