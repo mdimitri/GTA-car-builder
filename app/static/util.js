@@ -113,16 +113,67 @@ export const stepsNav = (items, current, pick) => h('nav', { class: 'steps', 'ar
 }, h('span', { class: 'step-number' }, item.done ? '✓' : String(i + 1)),
 h('span', {}, h('b', {}, item.label), item.note ? h('small', {}, item.note) : null))));
 
-// View buttons and the choice of shading, edges or wireframe for a 3D viewer. ahead: the axis the car's nose points along.
+// How the 3D views draw; kept while the app is open, so every page shows meshes the same way.
+const drawing = { show: 'shaded', look: 'original', facets: false, light: { on: false, direction: 45, height: 35, power: 1, spin: false } };
+const LOOK_NAMES = [['original', 'as it is'], ['clay', 'clay'], ['gloss', 'glossy paint'], ['zebra', 'zebra stripes'],
+  ['checker', 'checker'], ['normals', 'direction colours'], ['faces', 'inside-out check']];
+
+// View buttons, drawing style, surface and light of a 3D viewer. ahead: the axis the car's nose points along.
+// The returned element has apply(viewer), to be called on a newly made viewer.
 export function viewerTools(viewer, ahead) {
-  const show = h('select', {}, [['shaded', 'shaded'], ['edges', 'shaded + edges'], ['wire', 'wireframe']]
-    .map(([value, label]) => h('option', { value }, label)));
-  show.addEventListener('change', () => viewer() && viewer().display(show.value));
-  return h('div', { class: 'row tight viewer-tools' },
-    [['iso', '3/4'], ['front', 'Front'], ['side', 'Side'], ['rear', 'Rear'], ['top', 'Top']].map(([key, label]) => h('button', {
-      class: 'small', onclick: () => viewer() && viewer().look(key, ahead) }, label)),
-    h('label', {}, 'Show', show),
-    help('Drag to turn, mouse wheel to zoom, right button to move.'));
+  const select = (options, value) => {
+    const el = h('select', {}, options.map(([key, label]) => h('option', { value: key }, label)));
+    el.value = value;
+    return el;
+  };
+  const show = select([['shaded', 'shaded'], ['edges', 'shaded + edges'], ['wire', 'wireframe']], drawing.show);
+  const look = select(LOOK_NAMES, drawing.look);
+  const facets = h('input', { type: 'checkbox', checked: drawing.facets });
+  const light = h('button', { class: `small${drawing.light.on ? ' on' : ''}`, 'aria-pressed': String(drawing.light.on),
+    'data-tip': 'A lamp that stays put while you turn the car; move it to run highlights over the surface' }, 'Light');
+  const slider = (key, min, max, step = 1) => {
+    const el = h('input', { type: 'range', min, max, step, value: drawing.light[key] });
+    el.addEventListener('input', () => { drawing.light[key] = Number(el.value); apply(viewer()); });
+    return el;
+  };
+  const spin = h('input', { type: 'checkbox', checked: drawing.light.spin });
+  const lampRow = h('div', { class: 'row tight light-tools' },
+    h('label', {}, 'Around', slider('direction', 0, 360)), h('label', {}, 'Height', slider('height', -20, 90)),
+    h('label', {}, 'Strength', slider('power', 0.2, 2, 0.1)), h('label', {}, spin, 'circle the car'));
+  lampRow.hidden = !drawing.light.on;
+
+  function apply(target) {
+    if (!target) return;
+    target.display(drawing.show);
+    target.surface(drawing.look, drawing.facets);
+    target.light(drawing.light);
+  }
+  show.addEventListener('change', () => { drawing.show = show.value; apply(viewer()); });
+  look.addEventListener('change', () => { drawing.look = look.value; apply(viewer()); });
+  facets.addEventListener('change', () => { drawing.facets = facets.checked; apply(viewer()); });
+  spin.addEventListener('change', () => { drawing.light.spin = spin.checked; apply(viewer()); });
+  light.addEventListener('click', () => {
+    drawing.light.on = !drawing.light.on;
+    light.classList.toggle('on', drawing.light.on);
+    light.setAttribute('aria-pressed', String(drawing.light.on));
+    lampRow.hidden = !drawing.light.on;
+    apply(viewer());
+  });
+
+  const root = h('div', { class: 'viewer-tools' },
+    h('div', { class: 'row tight' },
+      [['iso', '3/4'], ['front', 'Front'], ['side', 'Side'], ['rear', 'Rear'], ['top', 'Top']].map(([key, label]) => h('button', {
+        class: 'small', onclick: () => viewer() && viewer().look(key, ahead) }, label)),
+      help('Drag to turn, mouse wheel to zoom, right button to move.')),
+    h('div', { class: 'row tight' },
+      h('label', {}, 'Show', show), h('label', {}, 'Surface', look),
+      help('Clay: plain shape. Glossy paint and zebra stripes: reflections wobble or break at dents and kinks. '
+        + 'Checker: equal squares for comparing sizes. Direction colours: which way surfaces face. '
+        + 'Inside-out check: triangles seen from their back are red. Not used while painting detail.'),
+      h('label', {}, facets, 'flat facets'), light),
+    lampRow);
+  root.apply = apply;
+  return root;
 }
 
 /** Ask, then DELETE; says how much disk space that freed. False if the answer was no. */

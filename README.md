@@ -16,6 +16,10 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
 A vehicle page has three numbered steps (photo and cutout, shape, game model) and a game model has four (size and
 wheels, outlines, detail brush, build and export). A tick marks a step that has something in it. Hover a **?** for what
 a control does. The 3D views have buttons for the 3/4, front, side, rear and top view and can show shading, shading with the triangle edges, or wireframe.
+To check a mesh, **Surface** swaps its look for clay, glossy paint, zebra reflection stripes, a checker of equal
+squares, direction colours, or an inside-out check (back sides red); **flat facets** shows each triangle flat.
+**Light** puts a lamp beside the car that stays put while you turn it, with its direction, height and strength, and
+can send it circling. The choices hold for every 3D view until the page is reloaded; painting keeps its own colours.
 
 1. Add photos, any of:
    - drop one or several images on the page, or choose them;

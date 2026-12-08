@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createLooks } from './looks.js';
 
 export function createViewer(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -10,8 +11,12 @@ export function createViewer(container) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xe9edf2);
   const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 100);
-  camera.add(new THREE.DirectionalLight(0xffffff, 1.6));
-  scene.add(camera, new THREE.HemisphereLight(0xdfe8ff, 0x303030, 1.4));
+  const headlight = new THREE.DirectionalLight(0xffffff, 1.6); // travels with the camera
+  camera.add(headlight);
+  const ambient = new THREE.HemisphereLight(0xdfe8ff, 0x303030, 1.4);
+  const sun = new THREE.DirectionalLight(0xfff4e6, 2.6); // stays put while the view turns
+  sun.visible = false;
+  scene.add(camera, ambient, sun);
   const controls = new OrbitControls(camera, renderer.domElement);
   const usualButtons = { ...controls.mouseButtons };
   const material = new THREE.MeshStandardMaterial({ color: 0x8d97a6, roughness: 0.7, metalness: 0.05, side: THREE.DoubleSide });
@@ -20,6 +25,51 @@ export function createViewer(container) {
   let request = 0;
   let mode = 'shaded'; // 'shaded', 'edges' (shaded with the triangles drawn on top) or 'wire'
   const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x10141a, transparent: true, opacity: 0.55 });
+
+  // ---------------------------------------------------------------- surfaces and the movable light
+  const looks = createLooks(renderer);
+  const lookMaterials = Object.values(looks.materials);
+  let look = 'original';
+  let facets = false;
+  let lamp = { on: false, direction: 45, height: 35, power: 1, spin: false };
+
+  function eachSurface(fn) {
+    if (model) model.traverse((node) => { if (node.isMesh) fn(node); });
+  }
+
+  // the chosen surface replaces the mesh's own material, which is kept to be put back; not while painting
+  function applyLook() {
+    if (painting) return;
+    const wanted = looks.materials[look];
+    eachSurface((node) => {
+      const replaced = lookMaterials.includes(node.material);
+      if (wanted) {
+        if (!replaced) node.userData.own = node.material;
+        node.material = wanted;
+      } else if (replaced) node.material = node.userData.own;
+    });
+    applyFacets();
+  }
+
+  function applyFacets() {
+    eachSurface((node) => {
+      const surface = node.material;
+      if (!surface.isMeshStandardMaterial && !surface.isMeshNormalMaterial) return;
+      surface.userData.smooth ??= !surface.flatShading;
+      const flat = facets || !surface.userData.smooth;
+      if (Boolean(surface.flatShading) !== flat) {
+        surface.flatShading = flat;
+        surface.needsUpdate = true;
+      }
+    });
+  }
+
+  function placeSun() {
+    const around = THREE.MathUtils.degToRad(lamp.direction);
+    const high = THREE.MathUtils.degToRad(lamp.height);
+    sun.position.set(Math.cos(high) * Math.cos(around), Math.sin(high), Math.cos(high) * Math.sin(around)).multiplyScalar(10);
+    looks.turnRoom(-around);
+  }
 
   function applyMode() {
     if (!model) return;
@@ -109,6 +159,7 @@ export function createViewer(container) {
   function applyElements() {
     if (!model || !model.userData.flat) return;
     model.traverse((node) => { if (node.isMesh) node.material = showElements ? decalled : (showCut ? cutting : material); });
+    applyLook();
     applyMode();
   }
 
@@ -117,6 +168,7 @@ export function createViewer(container) {
     scene.remove(model);
     model.traverse((node) => {
       if (!node.isMesh) return;
+      if (lookMaterials.includes(node.material)) node.material = node.userData.own;
       node.geometry.dispose();
       const lines = node.getObjectByName('edges');
       if (lines) lines.geometry.dispose();
@@ -138,8 +190,15 @@ export function createViewer(container) {
   observer.observe(container);
   resize();
 
-  renderer.setAnimationLoop(() => {
+  let before = 0;
+  renderer.setAnimationLoop((time) => {
+    const passed = Math.min(0.1, (time - before) / 1000);
+    before = time;
     if (!container.isConnected) return;
+    if (lamp.on && lamp.spin) {
+      lamp.direction = (lamp.direction + 40 * passed) % 360;
+      placeSun();
+    }
     controls.update();
     renderer.render(scene, camera);
   });
@@ -334,7 +393,10 @@ export function createViewer(container) {
         }
       });
       model.userData.flat = flat && !unlit;
+      model.traverse((node) => { if (node.isMesh && !node.geometry.attributes.normal) node.geometry.computeVertexNormals(); });
+      looks.fit(model);
       applyElements();
+      applyLook();
       applyMode();
       scene.add(model);
       frame(model, key, fit);
@@ -382,6 +444,22 @@ export function createViewer(container) {
     display(wanted) {
       mode = wanted;
       applyMode();
+    },
+    // a key of createLooks().materials or 'original'; facets shows every triangle flat
+    surface(wanted, flat) {
+      look = wanted;
+      facets = flat;
+      applyLook();
+      applyMode();
+    },
+    // { on, direction (degrees around), height (degrees up), power, spin }
+    light(wanted) {
+      lamp = { ...wanted, direction: wanted.spin && lamp.spin ? lamp.direction : wanted.direction };
+      sun.visible = lamp.on;
+      headlight.visible = !lamp.on;
+      ambient.intensity = lamp.on ? 0.45 : 1.4;
+      sun.intensity = 2.6 * lamp.power;
+      placeSun();
     },
     // items: { side: [{ colour, points }], front: [...], rear: [...] } drawn onto the prepared mesh, with the
     // bounds of each drawing view; null shows the plain mesh again.
@@ -432,6 +510,7 @@ export function createViewer(container) {
       clear();
       clearGuides();
       controls.dispose();
+      looks.dispose();
       material.dispose();
       decalled.dispose();
       cutting.dispose();

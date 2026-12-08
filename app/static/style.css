@@ -152,7 +152,9 @@ details.group .form { margin-top: 8px; }
 .placeholder { display: flex; align-items: center; justify-content: center; min-height: 180px; border: 2px dashed var(--line); border-radius: 8px; color: var(--muted); }
 .pick-cutout { padding: 3px; }
 .pick-cutout img { display: block; width: 96px; height: 64px; object-fit: contain; }
-.viewer-tools { margin-top: 8px; }
+.viewer-tools { margin-top: 8px; display: grid; gap: 6px; }
+.light-tools[hidden] { display: none; }
+.light-tools input[type=range] { width: 110px; }
 .slider input.exact { width: 82px; padding: 2px 6px; }
 .slider .unit { color: var(--muted); font-size: 12px; min-width: 62px; }
 .slider input[type=range] { width: 180px; }

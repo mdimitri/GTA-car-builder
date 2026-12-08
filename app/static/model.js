@@ -62,7 +62,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
       const { createViewer } = await import('./viewer.js');
       if (!current()) return false;
       viewer = viewer || createViewer(viewerBox);
-      viewer.display(viewerPanel.querySelector('.viewer-tools select').value);
+      viewerPanel.querySelector('.viewer-tools').apply(viewer);
     }
     return true;
   }
