@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createLooks } from './looks.js';
 import { createGameLook } from './gamelook.js';
+import { PART_COLOURS } from './util.js';
 
 export function createViewer(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -30,6 +31,16 @@ export function createViewer(container) {
   // ---------------------------------------------------------------- surfaces and the movable light
   const looks = createLooks(renderer);
   const lookMaterials = Object.values(looks.materials);
+  const partMaterials = new Map(); // part name -> flat colour, for the "part colours" surface
+  const isLook = (surface) => lookMaterials.includes(surface) || [...partMaterials.values()].includes(surface);
+  function partMaterial(name) {
+    if (!name) return undefined; // a mesh without part tags keeps its own surface
+    if (!partMaterials.has(name)) {
+      partMaterials.set(name, new THREE.MeshStandardMaterial({
+        color: PART_COLOURS[name] || '#ff00ff', roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
+    }
+    return partMaterials.get(name);
+  }
   let look = 'original';
   let facets = false;
   let lamp = { on: false, direction: 45, height: 35, power: 1, spin: false };
@@ -44,9 +55,10 @@ export function createViewer(container) {
   // the chosen surface replaces the mesh's own material, which is kept to be put back; not while painting
   function applyLook() {
     if (painting) return;
-    const wanted = looks.materials[look];
     eachSurface((node) => {
-      const replaced = lookMaterials.includes(node.material);
+      // the part tag is a glTF primitive's "extras", which the loader keeps on the geometry
+      const wanted = look === 'parts' ? partMaterial(node.geometry.userData.part) : looks.materials[look];
+      const replaced = isLook(node.material);
       if (wanted) {
         if (!replaced) node.userData.own = node.material;
         node.material = wanted;
@@ -172,7 +184,7 @@ export function createViewer(container) {
     scene.remove(model);
     model.traverse((node) => {
       if (!node.isMesh) return;
-      if (lookMaterials.includes(node.material)) node.material = node.userData.own;
+      if (isLook(node.material)) node.material = node.userData.own;
       node.geometry.dispose();
       const lines = node.getObjectByName('edges');
       if (lines) lines.geometry.dispose();
@@ -529,6 +541,7 @@ export function createViewer(container) {
       clearGuides();
       controls.dispose();
       looks.dispose();
+      partMaterials.forEach((m) => m.dispose());
       gameLook.dispose();
       material.dispose();
       decalled.dispose();

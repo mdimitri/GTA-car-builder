@@ -5,7 +5,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from . import error, game, params, smooth, spec as specs
+from . import addons, error, game, params, smooth, spec as specs
 from .align import SEAM, axles, compact, complete, cut_wheels, mirrored, split_edges
 from .progress import say
 from .glb import read_glb, write_game_glb, write_glb
@@ -16,14 +16,22 @@ COARSE_FACES = params.BY_NAME["coarse_faces"]["default"]
 ROOF_HEIGHT = 0.82         # paint faces above this share of the height, facing up, can be a second colour
 FACING = {"side": (0, 0, 1.0), "front": (1.0, 0, 0), "rear": (-1.0, 0, 0)}
 TRIM_COLOURS = {  # before the game's shade is baked in
-    specs.BUMPER: (38, 40, 44), specs.PLATE: game.PLATE_GREY, specs.TRIM: (56, 58, 62), specs.DOOR_LINE: (26, 26, 28),
+    specs.BUMPER: (38, 40, 44), specs.PLATE: game.PLATE_GREY, specs.TRIM: (56, 58, 62), specs.GRILLE: (24, 26, 30),
+    specs.SKIRT: (44, 46, 50),
     specs.UNDER: (14, 14, 16),
 }
 LAMP_MATERIALS = {specs.LAMP_FRONT: "headlight", specs.LAMP_REAR: "taillight", specs.LAMP_SIDE: "indicator"}
+PART_OF = {specs.PAINT: "body", specs.ROOF: "roof", specs.DOOR_LINE: "door_line", specs.BUMPER: "bumper",
+           specs.PLATE: "plate", specs.GRILLE: "grille", specs.SKIRT: "skirt",
+           specs.TRIM: "trim", specs.UNDER: "underside",
+           specs.LAMP_FRONT: "headlight", specs.LAMP_REAR: "taillight", specs.LAMP_SIDE: "indicator"}
+SIDED = ("side_indicator", "skirt", "side_window", "headlight", "taillight", "indicator", "handle", "mirror", "mirror_glass", "door_line")
+ENDED = ("bumper", "plate", "grille", "headlight", "taillight", "indicator", "wiper")
 TYRE, RIM = (30, 30, 33), (172, 176, 182)
 GLASS_COLOUR = game.GLASS
 NODES = ("body", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr")
 TOLERANCE = 0.008
+REPEATER_FROM_END = 0.45   # metres: a side-facing indicator further than this from both ends is a side repeater
 
 
 # ---------------------------------------------------------------- geometry
@@ -210,10 +218,44 @@ def smooth_parts(v, f, groups, crease_deg=40.0):
     return np.array(positions), np.array(normals), out
 
 
-def glb_node(name, v, f, materials, colours, translation=(0, 0, 0), crease_deg=40.0):
-    """materials: per face name; colours: per face RGB 0..255 (used by trim; the other materials have their own)."""
+def part_names(v, f, labels):
+    """The part name of every body face; glass is told apart by the way it faces."""
+    corners = v[f]
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    names = np.full(len(f), "body", dtype="<U16")
+    for label, name in PART_OF.items():
+        names[labels == label] = name
+    glass = labels == specs.GLASS
+    endwise = np.abs(normal[:, 0]) > 0.8 * np.abs(normal[:, 2])
+    names[glass] = "side_window"
+    names[glass & endwise & (normal[:, 0] > 0)] = "windscreen"
+    names[glass & endwise & (normal[:, 0] <= 0)] = "rear_window"
+    # a repeater on the wing or door, away from both ends of the car, is not one of the corner indicators
+    centre_x = corners.mean(1)[:, 0]
+    inner = (centre_x < v[:, 0].max() - REPEATER_FROM_END) & (centre_x > v[:, 0].min() + REPEATER_FROM_END)
+    names[(labels == specs.LAMP_SIDE) & inner & (np.abs(normal[:, 2]) > np.abs(normal[:, 0]))] = "side_indicator"
+    return names
+
+
+def tags_of(v, f, names):
+    """Per face "part|end|side": end for parts that have a front and a rear one, side for left and right ones."""
+    centre = v[f].mean(1)
+    tags = np.array(names, dtype="<U30")
+    for i, name in enumerate(names):
+        end = ("front" if centre[i, 0] >= 0 else "rear") if name in ENDED else ""
+        side = ("right" if centre[i, 2] >= 0 else "left") if name in SIDED else ""
+        tags[i] = f"{name}|{end}|{side}"
+    return tags
+
+
+def glb_node(name, v, f, materials, colours, names, translation=(0, 0, 0), crease_deg=40.0):
+    """materials and names: per face; colours: per face RGB 0..255 (for paint a share of the car's colour).
+
+    One primitive per material and part. Normals are worked out per material, so tagging changes nothing visible.
+    """
     _, shading, corner = smooth_parts(v, f, np.zeros(len(f), np.int64), game.CREASE_DEG)
     shading = shading[corner]  # (faces, 3, 3): the normals the daylight is baked from
+    tags = tags_of(v, f, names)
     primitives = []
     for material in game.MATERIALS:
         chosen = np.nonzero(materials == material)[0]
@@ -222,16 +264,45 @@ def glb_node(name, v, f, materials, colours, translation=(0, 0, 0), crease_deg=4
         faces = f[chosen]
         _, normals, indices = smooth_parts(v, faces, np.zeros(len(faces), np.int64), crease_deg)
         base = np.repeat(colours[chosen], 3, axis=0)
-        primitives.append({"material": material, "positions": v[faces].reshape(-1, 3),
-                           "normals": normals[indices].reshape(-1, 3),
-                           "colours": game.vertex_colours(material, base, shading[chosen].reshape(-1, 3))})
+        positions = v[faces].reshape(-1, 3, 3)
+        normals = normals[indices]
+        painted = game.vertex_colours(material, base, shading[chosen].reshape(-1, 3)).reshape(-1, 3, 3)
+        for tag in sorted(set(tags[chosen])):
+            mine = tags[chosen] == tag
+            part, end, side = tag.split("|")
+            extras = {"part": part, **({"end": end} if end else {}), **({"side": side} if side else {})}
+            primitives.append({"material": material, "extras": extras, "positions": positions[mine].reshape(-1, 3),
+                               "normals": normals[mine].reshape(-1, 3), "colours": painted[mine].reshape(-1, 3)})
     return {"name": name, "translation": translation, "primitives": primitives}
 
 
 def body_arrays(node):
     """{material: (positions (T, 3, 3), colours (T, 3, 3))} of a node made by glb_node."""
-    return {part["material"]: (part["positions"].reshape(-1, 3, 3), part["colours"].reshape(-1, 3, 3))
-            for part in node["primitives"]}
+    out = {}
+    for material in game.MATERIALS:
+        mine = [p for p in node["primitives"] if p["material"] == material]
+        if mine:
+            out[material] = (np.concatenate([p["positions"] for p in mine]).reshape(-1, 3, 3),
+                             np.concatenate([p["colours"] for p in mine]).reshape(-1, 3, 3))
+    return out
+
+
+def door_outline(shapes):
+    """The driver's door as the game's cardoors.py describes it: (front x, rear x, sill y, window sill y, top y,
+    front x at the top), from the front side window and the door lines. None without them."""
+    windows = [s["points"] for s in shapes if s["kind"] == "window"]
+    lines = sorted((float(np.mean([p[0] for p in s["points"]])), min(p[1] for p in s["points"]))
+                   for s in shapes if s["kind"] == "door_line")
+    if not windows or len(lines) < 2:
+        return None
+    glass = np.array(max(windows, key=lambda w: max(p[0] for p in w)))
+    front, rear = lines[-1][0], lines[-2][0]
+    if front - rear < 0.4:
+        return None
+    belt, top = float(glass[:, 1].min()), float(glass[:, 1].max())
+    high = glass[glass[:, 1] > top - 0.08]
+    front_top = float(min(front, high[:, 0].max() + 0.05))
+    return [round(float(x), 3) for x in (front, rear, min(lines[-1][1], lines[-2][1]), belt, top + 0.08, front_top)]
 
 
 # ---------------------------------------------------------------- build
@@ -261,7 +332,9 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     weights: painted detail weight per vertex of half_v, or None. heat_path: where to write the error heat map.
     """
     p = {**params.defaults(), **{k: v for k, v in options.items() if k in params.BY_NAME}}
-    shapes = spec["shapes"]
+    added = [s for s in spec["shapes"] if s["kind"] in specs.ADDED_KINDS]
+    numbers = [i for i, s in enumerate(spec["shapes"], 1) if s["kind"] not in specs.ADDED_KINDS]
+    shapes = [spec["shapes"][i - 1] for i in numbers]  # the ones cut into the body
     segments = int(p["wheel_segments"])
     wheels = complete(wheels)
     front, rear = axles(wheels)
@@ -269,7 +342,7 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
                    for end, axle in (("front", front), ("rear", rear)) for side in (1, -1)}
     wheel_faces = sum(len(part[1]) for part in wheel_parts.values())
     house_v, house_f = wheelhouse(wheels)
-    budget = p["target"] - wheel_faces - 2 * len(house_f)
+    budget = p["target"] - wheel_faces - 2 * len(house_f) - addons.estimate(added)
     if budget < 400:
         raise ValueError("the triangle target leaves too little for the body; raise it or use fewer wheel segments")
 
@@ -294,6 +367,7 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     trace("outlines cut in")
     say("Low-poly: colouring faces from the outlines", 0.2)
     labels, untouched = paint_faces(v, f, shapes)
+    untouched = [numbers[n - 1] for n in untouched]
     if options.get("roof"):
         labels = mark_roof(v, f, labels)
     trace(f"faces labelled, untouched shapes {untouched}, roof faces {int((labels == specs.ROOF).sum())}")
@@ -347,11 +421,12 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     body_labels = np.concatenate((half_labels, half_labels))
 
     materials = np.full(len(body_f), "trim", dtype="<U9")
-    materials[body_labels == specs.PAINT] = "paint"
+    materials[(body_labels == specs.PAINT) | (body_labels == specs.DOOR_LINE)] = "paint"
     materials[body_labels == specs.GLASS] = "glass"
     for label, material in LAMP_MATERIALS.items():
         materials[body_labels == label] = material
-    colours = np.full((len(body_f), 3), 255)
+    colours = np.full((len(body_f), 3), 255.0)
+    colours[body_labels == specs.DOOR_LINE] = 255 * addons.PAINT_SHADE["door_line"]
     trim_colours = dict(TRIM_COLOURS)
     if options.get("trim_colour"):
         trim_colours[specs.TRIM] = trim_colours[specs.BUMPER] = tuple(options["trim_colour"])
@@ -359,21 +434,48 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
         trim_colours[specs.ROOF] = tuple(options["roof"])
     for label, colour in trim_colours.items():
         colours[body_labels == label] = colour
-    nodes = [glb_node("body", body_v, body_f, materials, colours, crease_deg=p["crease_deg"])]
+    names = part_names(body_v, body_f, body_labels)
+    # as "indicator" material the game would stretch its front blinker over a repeater: amber trim instead
+    materials[names == "side_indicator"] = "trim"
+    colours[names == "side_indicator"] = game.LAMPS["indicator"]
+
+    # handles, mirrors, wipers and exhaust: placed on the finished surface
+    mirrored_parts, single_parts, anchors = addons.make(added, addons.Surface(v, f))
+    flip = np.array((1.0, 1.0, -1.0))
+    extra = [(g, np.array(g[3])) for g in mirrored_parts]
+    extra += [(g, np.array(g[3])[:, ::-1] * flip) for g in mirrored_parts]
+    extra += [(g, np.array(g[3])) for g in single_parts]
+    all_v, all_f = body_v, body_f
+    for (part, material, rgb, _), corners in extra:
+        start = len(all_v)
+        all_v = np.concatenate((all_v, corners.reshape(-1, 3)))
+        all_f = np.concatenate((all_f, np.arange(start, start + 3 * len(corners)).reshape(-1, 3)))
+        materials = np.concatenate((materials, np.full(len(corners), material)))
+        colours = np.concatenate((colours, np.tile(rgb, (len(corners), 1))))
+        names = np.concatenate((names, np.full(len(corners), part)))
+    if added:
+        trace(f"added parts: {sorted(s['kind'] for s in added)}, {len(all_f) - len(body_f)} triangles")
+
+    nodes = [glb_node("body", all_v, all_f, materials, colours, names, crease_deg=p["crease_deg"])]
     for name, end, side in (("wheel_fl", "front", -1), ("wheel_fr", "front", 1),
                             ("wheel_rl", "rear", -1), ("wheel_rr", "rear", 1)):
         wv, wf, wc = wheel_parts[end, side]
         x, y, _ = front if end == "front" else rear
-        nodes.append(glb_node(name, wv, wf, np.full(len(wf), "trim"), wc,
+        rim = np.all(wc == RIM, axis=1)
+        nodes.append(glb_node(name, wv, wf, np.full(len(wf), "trim"), wc, np.where(rim, "rim", "tyre"),
                               (x, y, side * wheels["z"]), crease_deg=p["crease_deg"]))
     placed = game.mounts(body_arrays(nodes[0]))  # what the game will place by itself
+    present = sorted({part["extras"]["part"] for node in nodes for part in node["primitives"]})
     write_game_glb(out_path, nodes, options["paint"],
                    extras={"axes": "x forward, y up, z right, metres", "mounts": placed,
-                           "size": np.round(body_v.max(0) - body_v.min(0), 3).tolist()})
+                           "size": np.round(body_v.max(0) - body_v.min(0), 3).tolist(),
+                           "parts_version": game.PARTS_VERSION, "parts": present, "anchors": anchors,
+                           "door": door_outline(shapes)})
     say("Low-poly: running the checks", 0.8)
     report = verify(out_path, body_v, body_f, body_labels, surface, shapes, p)
     report["shapes_without_surface"] = untouched
     report["game"] = placed
+    report["parts"] = present
     report["warnings"] += game.warnings(placed)
     if untouched:
         report["warnings"].append("Shape(s) " + ", ".join(map(str, untouched)) + " did not touch the visible surface.")

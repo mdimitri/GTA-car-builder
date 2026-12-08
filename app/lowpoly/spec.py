@@ -1,4 +1,8 @@
-"""The hand-drawn part of a model: windows, screens, bumpers, lamps, plates, trim and door lines.
+"""The outlined parts of a model: windows, screens, bumpers, lamps, plates, trim and small parts.
+
+Surface parts are cut into the body mesh. Added parts (handle, mirror, wiper, exhaust) become small clean shapes of
+their own, placed and sized by the outline's bounding box. A shape found automatically also carries "source"
+("photo", "shape" or "typical") and "confidence"; both are dropped by the editor once the user changes it.
 
 side view:        u = x (forward), v = y (up), the right-hand side of the vehicle
 front, rear view: u = z (right of the vehicle), v = y; only the half u >= 0 is used and then mirrored
@@ -16,21 +20,30 @@ KINDS = {  # kind: views it may be drawn in
     "bumper": VIEWS,
     "trim": VIEWS,
     "door_line": ("side",),
+    "grille": ("front", "rear"),
+    "handle": ("side",),
+    "mirror": ("side",),
+    "wiper": ("front", "rear"),
+    "exhaust": ("rear",),
+    "skirt": ("side",),
 }
+ADDED_KINDS = ("handle", "mirror", "wiper", "exhaust")
+SOURCES = ("photo", "shape", "typical")
 LINE_KINDS = ("door_line",)
 LINE_WIDTH = 0.014
 MAX_SHAPES, MAX_POINTS = 120, 64
 
 # face labels in the built model
-PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE, ROOF = range(11)
-PRIORITY = ("bumper", "trim", "door_line", "plate", "lamp", "indicator", "window", "screen")  # later wins
+PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE, ROOF, GRILLE, SKIRT = range(13)
+PRIORITY = ("skirt", "bumper", "trim", "door_line", "grille", "plate", "lamp", "indicator", "window", "screen")  # later wins
 
 
 def label_of(shape):
     if shape["kind"] == "lamp":
         return {"front": LAMP_FRONT, "rear": LAMP_REAR, "side": LAMP_SIDE}[shape["view"]]
     return {"indicator": LAMP_SIDE, "window": GLASS, "screen": GLASS, "bumper": BUMPER, "plate": PLATE, "trim": TRIM,
-            "door_line": DOOR_LINE}[shape["kind"]]
+            "door_line": DOOR_LINE, "grille": GRILLE,
+            "skirt": SKIRT}[shape["kind"]]
 
 
 def empty():
@@ -75,7 +88,14 @@ def validate(data):
             raise ValueError(f"{where}: a {kind} needs {least} to {MAX_POINTS} points")
         if kind not in LINE_KINDS and self_intersects(points):
             raise ValueError(f"{where}: the {kind} outline crosses itself")
-        clean.append({"kind": kind, "view": view, "points": points})
+        item = {"kind": kind, "view": view, "points": points}
+        if shape.get("source") in SOURCES:
+            item["source"] = shape["source"]
+            try:
+                item["confidence"] = round(min(1.0, max(0.0, float(shape.get("confidence", 0)))), 2)
+            except (TypeError, ValueError):
+                raise ValueError(f"{where}: bad confidence")
+        clean.append(item)
     return {"schema": SCHEMA, "shapes": clean}
 
 

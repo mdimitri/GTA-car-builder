@@ -61,6 +61,10 @@ progress { width: 120px; }
 .stage image { pointer-events: none; }
 .stage .shape { fill-opacity: .25; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: move; }
 .stage .shape.selected { fill-opacity: .4; stroke-width: 3; }
+.stage .shape.proposed { stroke-dasharray: 8 4; }
+.part-legend { flex-wrap: wrap; font-size: .85em; }
+.part-legend[hidden] { display: none; }
+.stage .shape.proposed.typical { stroke-dasharray: 2 4; fill-opacity: .12; }
 .stage .shape[fill="none"] { stroke-width: 4; pointer-events: stroke; }
 .stage .ghost { fill: none; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; opacity: .6; pointer-events: none; }
 .stage .draft { fill: none; stroke: #111; stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }

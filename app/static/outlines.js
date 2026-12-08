@@ -1,5 +1,5 @@
-// The outline editor: windows, screens, lamps, plates, bumpers, trim and door lines on three views.
-import { h, api, toast, when, help } from './util.js';
+// The outline editor: windows, lamps, plates, bumpers and the other parts on three views, found or drawn.
+import { h, api, action, toast, when, help } from './util.js';
 import { s, stage } from './draw.js';
 
 const KINDS = { // kind: [views it may be drawn in, colour, label]
@@ -11,7 +11,17 @@ const KINDS = { // kind: [views it may be drawn in, colour, label]
   bumper: [['side', 'front', 'rear'], '#111827', 'Bumper'],
   trim: [['side', 'front', 'rear'], '#7c3aed', 'Dark trim'],
   door_line: [['side'], '#b42318', 'Door line'],
+  grille: [['front', 'rear'], '#475569', 'Grille'],
+  skirt: [['side'], '#854d0e', 'Side skirt'],
+  handle: [['side'], '#0e7490', 'Door handle'],
+  mirror: [['side'], '#c026d3', 'Door mirror'],
+  wiper: [['front', 'rear'], '#dc2626', 'Wipers'],
+  exhaust: [['rear'], '#78716c', 'Exhaust'],
 };
+// Parts the build adds as small shapes of their own: placed and sized by the box around the outline.
+const ADDED = ['handle', 'mirror', 'wiper', 'exhaust'];
+const ONE_SIDED = ['wiper', 'exhaust']; // not mirrored to the other half
+const SOURCES = { photo: 'found in the photo', shape: 'taken from the shape', typical: 'guessed: the usual place' };
 // Ready-made elements: starting shapes sized to the car, to be dragged and resized into place.
 // L length, H height, W half width of the body; side view u = forward, front and rear u = right of centre.
 const box = (u0, v0, u1, v1) => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
@@ -23,12 +33,16 @@ const READY = {
     ['indicator', 'Side indicator', ({ L, H }) => [box(0.36 * L, 0.44 * H, 0.39 * L, 0.47 * H)]],
     ['trim', 'Sill strip', ({ H, rear, front, r }) => [box(rear + 1.25 * r, 0.17 * H, front - 1.25 * r, 0.23 * H)]],
     ['door_line', 'Door lines', ({ L, H }) => [[[0.17 * L, 0.62 * H], [0.17 * L, 0.24 * H]], [[-0.05 * L, 0.62 * H], [-0.05 * L, 0.24 * H]]]],
+    ['handle', 'Door handle', ({ L, H }) => [box(-0.04 * L, 0.54 * H, -0.04 * L + 0.15, 0.54 * H + 0.036)]],
+    ['mirror', 'Door mirror', ({ L, H }) => [box(0.16 * L, 0.63 * H, 0.16 * L + 0.16, 0.63 * H + 0.11)]],
+    ['skirt', 'Side skirt', ({ H, rear, front, r }) => [box(rear + 1.15 * r, 0.13 * H, front - 1.15 * r, 0.23 * H)]],
   ],
   front: [
     ['screen', 'Windscreen', ({ H, W }) => [[[0, 0.65 * H], [0.84 * W, 0.65 * H], [0.74 * W, 0.89 * H], [0, 0.89 * H]]]],
     ['lamp', 'Headlamps', ({ H, W }) => [box(0.5 * W, 0.41 * H, 0.82 * W, 0.5 * H)]],
     ['indicator', 'Front indicators', ({ H, W }) => [box(0.83 * W, 0.41 * H, 0.92 * W, 0.5 * H)]],
-    ['trim', 'Grille', ({ H, W }) => [box(0, 0.41 * H, 0.45 * W, 0.49 * H)]],
+    ['grille', 'Grille', ({ H, W }) => [box(0, 0.41 * H, 0.45 * W, 0.49 * H)]],
+    ['wiper', 'Wipers', ({ H, W }) => [box(0.05, 0.66 * H, 0.65 * W, 0.66 * H + 0.07)]],
     ['bumper', 'Bumper', ({ H, W }) => [box(0, 0.24 * H, 1.02 * W, 0.37 * H)]],
     ['plate', 'Number plate', ({ H }) => [box(0, 0.25 * H, 0.26, 0.25 * H + 0.11)]],
   ],
@@ -38,12 +52,16 @@ const READY = {
     ['indicator', 'Rear indicators', ({ H, W }) => [box(0.62 * W, 0.37 * H, 0.9 * W, 0.435 * H)]],
     ['bumper', 'Bumper', ({ H, W }) => [box(0, 0.24 * H, 1.02 * W, 0.37 * H)]],
     ['plate', 'Number plate', ({ H }) => [box(0, 0.42 * H, 0.26, 0.42 * H + 0.11)]],
+    ['wiper', 'Rear wiper', ({ H, W }) => [box(0.05, 0.67 * H, 0.5 * W, 0.67 * H + 0.06)]],
+    ['exhaust', 'Exhaust', ({ H, W }) => [box(0.5 * W, 0.2 * H, 0.5 * W + 0.08, 0.2 * H + 0.07)]],
   ],
 };
 // The colours of the built model, for showing the outlines on the 3D car (as in app/lowpoly/build.py).
-const BUILT = { window: '#202b38', screen: '#202b38', indicator: '#ff9614', plate: '#cdd0d4', bumper: '#26282c', trim: '#383a3e', door_line: '#1a1a1c' };
+const BUILT = { window: '#202b38', screen: '#202b38', indicator: '#ff9614', plate: '#cdd0d4', bumper: '#26282c', trim: '#383a3e', door_line: '#4a4e55',
+  grille: '#181a1e', skirt: '#2c2e32', handle: '#555a62', mirror: '#8d97a6', wiper: '#16171a', exhaust: '#606266' };
 const LAMPS = { front: '#fffad6', rear: '#de1622', side: '#ff9614' };
-const ORDER = ['bumper', 'trim', 'door_line', 'plate', 'lamp', 'indicator', 'window', 'screen']; // later wins
+const ORDER = ['skirt', 'bumper', 'trim', 'door_line', 'grille', 'plate', 'lamp', 'indicator', 'window', 'screen',
+  'handle', 'mirror', 'wiper', 'exhaust']; // later wins
 
 // { side: [{ colour, points }], front, rear } for the 3D viewer; a door line becomes thin strips.
 export function elementsOf(spec) {
@@ -69,6 +87,8 @@ const crease = { radius: 8, show: false }; // kept while the page is open
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const isLine = (shape) => shape.kind === 'door_line';
+// A shape the user has changed or confirmed is theirs: finding parts again leaves it alone.
+const own = (shape) => { delete shape.source; delete shape.confidence; };
 
 export function outlineEditor(model, onSaved) {
   let spec = copy(model.spec);
@@ -91,6 +111,10 @@ export function outlineEditor(model, onSaved) {
   const status = h('span', { class: 'muted' });
   const notes = h('div', {});
   const versions = h('select', {});
+  const found = h('div', {});     // what finding parts proposed and what is left to check
+  const chosen = h('div', {});    // about the selected shape
+  let problems = [];
+  let busy = false;
   let canvas = null;
   let target = null; // the crease point the pointer would snap to
   const maps = {};   // view -> { cells, path } once loaded
@@ -172,7 +196,7 @@ export function outlineEditor(model, onSaved) {
   }
 
   function step(from, to) {
-    if (!from.length) return;
+    if (busy || !from.length) return;
     to.push(copy(spec));
     spec = from.pop();
     selected = -1;
@@ -212,9 +236,9 @@ export function outlineEditor(model, onSaved) {
 
   function remove() {
     const shape = spec.shapes[selected];
-    if (!shape) return;
+    if (busy || !shape) return;
     remember();
-    if (corner >= 0 && shape.points.length > (isLine(shape) ? 2 : 3)) shape.points.splice(corner, 1);
+    if (corner >= 0 && shape.points.length > (isLine(shape) ? 2 : 3)) { shape.points.splice(corner, 1); own(shape); }
     else { spec.shapes.splice(selected, 1); selected = -1; }
     corner = -1;
     changed();
@@ -231,10 +255,10 @@ export function outlineEditor(model, onSaved) {
       if (shape.view !== view) return;
       const colour = KINDS[shape.kind][1];
       const line = isLine(shape);
-      if (view !== 'side') {
+      if (view !== 'side' && !ONE_SIDED.includes(shape.kind)) {
         items.push(s('path', { d: path(shape.points.map(([u, v]) => [-u, v]), !line), class: 'ghost', stroke: colour }));
       }
-      const body = s('path', { d: path(shape.points, !line), class: `shape${index === selected ? ' selected' : ''}`, stroke: colour, fill: line ? 'none' : colour });
+      const body = s('path', { d: path(shape.points, !line), class: `shape${index === selected ? ' selected' : ''}${shape.source ? ` proposed ${shape.source}` : ''}`, stroke: colour, fill: line ? 'none' : colour });
       body.dataset.shape = index;
       items.push(body);
       if (index === selected) {
@@ -262,9 +286,95 @@ export function outlineEditor(model, onSaved) {
         s('path', { d: `M${u - 1.8 * r} ${-v}h${3.6 * r}M${u} ${-v - 1.8 * r}v${3.6 * r}`, class: 'snap' }));
     }
     canvas.layer.replaceChildren(...items);
+    review();
+  }
+
+  // ---------------------------------------------------------------- parts found automatically
+  const proposals = () => spec.shapes.map((shape, index) => ({ shape, index })).filter(({ shape }) => shape.source);
+  let reviewed = '';
+
+  function showShape(index) {
+    const shape = spec.shapes[index];
+    if (!shape) return;
+    const switched = view !== shape.view;
+    view = shape.view;
+    selected = index;
+    corner = -1;
+    tool = 'select';
+    draft = null;
+    bars();
+    if (switched) open(); else draw();
+  }
+
+  function accept(list) {
+    if (busy || !list.length) return;
+    remember();
+    list.forEach((index) => own(spec.shapes[index]));
+    changed();
+  }
+
+  function drop(list) {
+    if (busy || !list.length) return;
+    remember();
+    spec.shapes = spec.shapes.filter((_, index) => !list.includes(index));
+    selected = -1;
+    corner = -1;
+    changed();
+  }
+
+  function review() {
+    const list = proposals();
+    const now = JSON.stringify([selected, list.map(({ shape, index }) => [index, shape.source, shape.confidence]), problems]);
+    if (now === reviewed) return; // rebuilding on every pointer move would eat clicks
+    reviewed = now;
+    const shape = spec.shapes[selected];
+    chosen.replaceChildren(...(shape?.source ? [h('div', { class: 'row tight' },
+      h('span', {}, h('b', {}, KINDS[shape.kind][2]), ` — ${SOURCES[shape.source]}, ${Math.round(shape.confidence * 100)}% sure. `),
+      h('button', { class: 'small', onclick: () => accept([selected]) }, 'Looks right'),
+      h('button', { class: 'small', onclick: remove }, 'Remove'))] : []));
+    const guesses = list.filter(({ shape: s2 }) => s2.source === 'typical').map(({ index }) => index);
+    const parts = [];
+    if (list.length) {
+      const count = (source) => list.filter(({ shape: s2 }) => s2.source === source).length;
+      const unsure = [...list].sort((a, b) => a.shape.confidence - b.shape.confidence);
+      parts.push(h('div', { class: 'row tight' },
+        h('span', {}, h('b', {}, `${list.length} proposals to check: `),
+          `${count('photo')} found in the photo, ${count('shape')} from the shape, ${count('typical')} guessed.`),
+        h('button', { class: 'small', onclick: () => showShape((unsure.find(({ index }) => index > selected && spec.shapes[index].view === view) || unsure[0]).index) }, 'Show the next unsure one'),
+        h('button', { class: 'small', onclick: () => accept(list.map(({ index }) => index)) }, 'Accept all'),
+        guesses.length ? h('button', { class: 'small', onclick: () => drop(guesses) }, 'Remove the guesses') : null,
+        help('Dashed outlines were found, dotted ones are guesses at the usual place. Move, reshape or accept one and it is yours: finding parts again keeps it. Ctrl+Z brings a removed one back.')));
+    }
+    parts.push(...problems.map((text) => h('div', { class: 'warn' }, text)));
+    found.replaceChildren(...parts);
+  }
+
+  async function findParts() {
+    if (busy) return;
+    busy = true;
+    draft = null;
+    status.textContent = 'Finding parts… the drawing is locked until this is done.';
+    try {
+      if (timer) await save(); else await saving;
+      const result = await api(`models/${model.id}/parts/detect`, { method: 'POST', json: { spec } });
+      busy = false;
+      remember();
+      spec = result.spec;
+      problems = result.problems;
+      selected = -1;
+      corner = -1;
+      changed();
+      toast(`${result.added} parts proposed${result.skipped ? `; ${result.skipped} left out where you have drawn your own` : ''}. Check them in all three views.`);
+    } catch (error) {
+      status.textContent = '';
+      throw error;
+    } finally {
+      busy = false;
+    }
   }
 
   function addReady(kind, make) {
+    if (busy) return;
     const [L, H] = model.info.extents;
     const wheels = model.wheels;
     const size = { L, H, W: wheels.z + wheels.width / 2, front: wheels.front_x, rear: wheels.rear_x, r: wheels.radius };
@@ -298,6 +408,7 @@ export function outlineEditor(model, onSaved) {
       const now = canvas.at(e);
       const ku = u1 > u0 ? Math.max(0.05, (now[0] - u0) / (u1 - u0)) : 1;
       const kv = v1 > v0 ? Math.max(0.05, (v1 - now[1]) / (v1 - v0)) : 1;
+      own(spec.shapes[selected]);
       spec.shapes[selected].points = original.map(([u, v]) => [Number((u0 + (u - u0) * ku).toFixed(4)), Number((v1 - (v1 - v) * kv).toFixed(4))]);
       moved = true;
       draw();
@@ -325,13 +436,14 @@ export function outlineEditor(model, onSaved) {
     }
     if (best[1] < 0) return;
     remember();
+    own(shape);
     shape.points.splice(best[1] + 1, 0, point);
     corner = best[1] + 1;
     changed();
   }
 
   function pointerDown(event) {
-    if (event.button !== 0) return;
+    if (busy || event.button !== 0) return;
     canvas.svg.focus({ preventScroll: true });
     const raw = canvas.at(event);
     if (tool !== 'select') {
@@ -357,6 +469,7 @@ export function outlineEditor(model, onSaved) {
       if (!moved && Math.hypot(now[0] - raw[0], now[1] - raw[1]) < canvas.pixel() * 3) return;
       moved = true;
       const shape = spec.shapes[selected];
+      own(shape);
       if (corner >= 0) {
         target = e.altKey ? null : nearestCrease(now);
         shape.points[corner] = snap(now, e);
@@ -375,6 +488,7 @@ export function outlineEditor(model, onSaved) {
   }
 
   function keyDown(event) {
+    if (busy) return;
     const key = event.key.toLowerCase();
     if (key === 'escape') { draft = null; selected = -1; draw(); }
     else if (key === 'enter') finish();
@@ -414,6 +528,7 @@ export function outlineEditor(model, onSaved) {
     });
     canvas.svg.addEventListener('pointerleave', () => { if (target) { target = null; draw(); } });
     canvas.svg.addEventListener('dblclick', (event) => {
+      if (busy) return undefined;
       if (draft) return finish();
       const shape = spec.shapes[selected];
       if (shape && tool === 'select' && event.target.dataset.corner === undefined) insertCorner(shape, snap(canvas.at(event), event));
@@ -430,7 +545,7 @@ export function outlineEditor(model, onSaved) {
       ...list.map((v) => h('option', { value: v.id }, `version ${v.id} · ${when(v.created_at)}`)));
   }
   versions.addEventListener('change', async () => {
-    if (!versions.value) return;
+    if (busy || !versions.value) return;
     try {
       const older = await api(`models/${model.id}/specs/${versions.value}`);
       remember();
@@ -454,6 +569,10 @@ export function outlineEditor(model, onSaved) {
   listVersions(model.spec_versions);
   showNotes(model.spec_warnings);
   root.append(
+    h('div', { class: 'row actions' },
+      h('button', { class: 'primary', onclick: action(findParts) }, 'Find parts automatically'),
+      help('Proposes windows, lamps, indicators, plates, grille, bumpers, skirts, door lines, handles, mirrors, wipers and exhaust from the mesh and the photo. What you have drawn or accepted is never changed. Check every proposal: small parts and anything the photo does not show are guesses.')),
+    found,
     h('div', { class: 'toolbar' }, h('span', { class: 'tool-label' }, 'View'), viewBar,
       h('span', { class: 'tool-label' }, 'Add'),
       h('div', { class: 'row' }, readyBar, help('Puts a ready-made element on the car. Drag it into place, drag the square to resize it, or drag single corners to shape it.')),
@@ -469,6 +588,7 @@ export function outlineEditor(model, onSaved) {
       h('li', {}, 'Mouse wheel zooms, right-drag pans, Ctrl+Z and Ctrl+Y undo and redo, Esc cancels.'),
       h('li', {}, 'In the front and rear views draw on one half; it is mirrored.'))),
     holder,
+    chosen,
     h('div', { class: 'row' },
       h('button', { onclick: () => step(undo, redo) }, 'Undo'), h('button', { onclick: () => step(redo, undo) }, 'Redo'),
       h('button', { onclick: remove }, 'Delete selected'), versions, status),

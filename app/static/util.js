@@ -117,7 +117,15 @@ h('span', {}, h('b', {}, item.label), item.note ? h('small', {}, item.note) : nu
 const drawing = { show: 'shaded', look: 'original', facets: false, light: { on: false, direction: 45, height: 35, power: 1, spin: false },
   game: { hour: 13, colour: '', blink: 'off', plates: true } };
 const LOOK_NAMES = [['original', 'as it is'], ['clay', 'clay'], ['gloss', 'glossy paint'], ['zebra', 'zebra stripes'],
-  ['checker', 'checker'], ['normals', 'direction colours'], ['faces', 'inside-out check']];
+  ['checker', 'checker'], ['normals', 'direction colours'], ['faces', 'inside-out check'], ['parts', 'part colours (builds)']];
+
+// the part tags of a build (game.PARTS), each in a colour of its own
+export const PART_COLOURS = {
+  body: '#b8bec8', roof: '#d9dde3', door_line: '#7f1d1d', handle: '#0e7490', mirror: '#c026d3', mirror_glass: '#f0abfc',
+  windscreen: '#1d4ed8', rear_window: '#60a5fa', side_window: '#38bdf8', bumper: '#1f2937', skirt: '#854d0e',
+  plate: '#facc15', grille: '#475569', trim: '#7c3aed', underside: '#111111', wiper: '#dc2626', exhaust: '#a8a29e',
+  headlight: '#fde68a', taillight: '#ef4444', indicator: '#f97316', side_indicator: '#fb923c', tyre: '#27272a', rim: '#10b981',
+};
 
 // the game's CAR_COLORS
 const CAR_COLOURS = ['be2828', '2850aa', 'e6e6e8', '1e1e22', '96989e', 'd7be28', '287846', 'c86e28', '6e2882',
@@ -186,8 +194,11 @@ export function viewerTools(viewer, ahead) {
 
   const gameRow = gameTools(() => apply(viewer()));
   gameRow.hidden = true;
+  const legend = h('div', { class: 'row tight part-legend' }, Object.entries(PART_COLOURS).map(([name, colour]) => h('span', {},
+    h('span', { class: 'dot', style: `background:${colour}` }), name.replaceAll('_', ' '))));
 
   function apply(target) {
+    legend.hidden = drawing.look !== 'parts';
     if (!target) return;
     target.display(drawing.show);
     target.surface(drawing.look, drawing.facets);
@@ -218,7 +229,9 @@ export function viewerTools(viewer, ahead) {
         + 'Inside-out check: triangles seen from their back are red. Not used while painting detail.'),
       h('label', {}, facets, 'flat facets'), light),
     lampRow,
-    gameRow);
+    gameRow,
+    legend);
+  legend.hidden = drawing.look !== 'parts';
   root.apply = apply;
   return root;
 }

@@ -342,7 +342,8 @@ def photo_colours(folder, request):
     hv, hf = remove_wheels(half["v"], half["f"], request["wheels"])
     hv, hf = reduce_faces(hv, hf, 14000)
     hv, hf = snap_seam(hv, hf)
-    shapes = request["spec"]["shapes"]
+    from . import spec as specs
+    shapes = [s for s in request["spec"]["shapes"] if s["kind"] not in specs.ADDED_KINDS]
     hv, hf = cut_shapes(hv, hf, shapes)
     labels, _ = paint_faces(hv, hf, shapes)
     full_v, full_f = align.mirrored(hv, hf)
@@ -357,7 +358,53 @@ def photo_colours(folder, request):
     return result
 
 
-TASKS = {"prepare": prepare, "build": build_model, "edges": edges, "score": score_mesh, "colours": photo_colours,
+TRUSTED_IOU = 0.85        # below this the camera is too far off to read parts from the photo
+
+
+def detect_parts(folder, request):
+    """Propose the outlines of a model's parts from its shape and, with a good camera, its photo."""
+    from . import align, detect, rectify
+
+    t = step("parts: loading")
+    say("Finding parts: loading the mesh", 0.05)
+    half = np.load(request["half"])
+    full_v, full_f = align.mirrored(half["v"], half["f"])
+    views = rectify.shape_views(full_v, full_f, request["views"])
+    t = step("shape views drawn", t)
+    camera, problems = request.get("camera"), []
+    trusted = camera and (camera["iou"] >= TRUSTED_IOU or camera.get("manual"))
+    if trusted:
+        try:
+            say("Finding parts: laying the photo onto the car", 0.25)
+            v, f = load_mesh(request["mesh"])
+            v, f = reduce_faces(v, f, VIEW_FACES * 2)
+            aligned = align_mesh(v, request["align"])[0]
+            # the affine map from the shape mesh's frame to game axes, to take the body back for the camera
+            affine = np.linalg.lstsq(np.column_stack((v, np.ones(len(v)))), aligned, rcond=None)[0]
+            raw = (full_v - affine[3]) @ np.linalg.inv(affine[:3])
+            photo, alpha = load_cutout(request["cutout"])
+            rectify.add_photo(views, full_v, full_f, raw, camera, photo, alpha)
+            seen = {n: round(float((w["weight"] > 0).sum() / max(1, w["surface"].sum())), 2) for n, w in views.items()}
+            t = step(f"photo laid onto the views (camera IoU {camera['iou']}); share seen {seen}", t)
+        except Exception as exc:  # noqa: BLE001  the shape alone still gives proposals
+            traceback.print_exc()
+            problems.append(f"The photo could not be used ({type(exc).__name__}); parts come from the shape alone.")
+            for view in views.values():
+                view.pop("rgb", None)
+                view.pop("weight", None)
+    elif camera:
+        problems.append(f"The camera fit is weak (IoU {camera['iou']:.2f}), so the photo was not used. "
+                        "Align the camera by hand and detect again.")
+    else:
+        problems.append("There is no camera for this photo, so parts come from the shape alone.")
+    say("Finding parts", 0.6)
+    result = detect.detect(views, request["wheels"], log=lambda text: print(text, flush=True))
+    result["problems"] = problems + result["problems"]
+    step(f"{len(result['parts'])} parts proposed; problems {result['problems']}", t)
+    return result
+
+
+TASKS = {"detect": detect_parts, "prepare": prepare, "build": build_model, "edges": edges, "score": score_mesh, "colours": photo_colours,
          "refine": refine_camera}
 
 

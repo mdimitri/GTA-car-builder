@@ -41,8 +41,9 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      the build puts its clean game wheels: drag them sideways, up or down, and drag the square for the radius; front
      and rear are separate. The dashed line and the red areas in 3D show what is cut off the body; its size, depth
      and whether everything below the hubs goes too are adjustable. The photographed half is mirrored to make the other one.
-   - **Outlines**: draw windows, screens, lamps, indicators, plates, bumpers, dark trim and door lines on side, front and rear
-     views with a metre grid. **Add** puts ready-made windows,
+   - **Outlines**: **Find parts automatically** proposes them (see *Finding parts* below), or draw windows, screens,
+     lamps, indicators, plates, bumpers, skirts, grille, dark trim, door lines, handles, mirrors, wipers and exhaust on
+     side, front and rear views with a metre grid. **Add** puts ready-made windows,
      lamps, indicators, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
    - **Detail brush**: paint "more detail" or "less detail" on the mesh; both sides are painted together and the next
@@ -75,6 +76,24 @@ vertex colours with its daylight baked in, paint holding only the shade; x forwa
 - To use a model, copy `<name>.glb` to the game's `assets/cars/` and add `"Vehicle name": {"key": "<name>"}` to
   `assets/cars/index.json`. The app does not do this.
 - Builds made before this format cannot be read by the game and are not exported; build again.
+
+## Finding parts
+
+**Find parts automatically** reads the mesh and, when the camera fit is good (IoU 0.85 or higher, or set by hand), the
+photo laid flat onto the side, front and rear. Every proposal says where it comes from:
+
+- **photo**: seen in the photo (dashed);
+- **shape**: follows from the form of the mesh, such as glass areas or a mirror standing out (dashed);
+- **typical**: nothing was seen, it is where cars usually have it (dotted). Wipers and the exhaust always are.
+
+Check them all. Mirrors, windows and screens are usually close; lamps, rear plates and small parts often need moving.
+A photo taken from the front corner shows nothing of the rear. Moving, reshaping or pressing **Looks right** makes a
+proposal yours; finding parts again never changes your own shapes. **Remove the guesses** drops the dotted ones.
+The positions "cars usually have" are averages measured on the game's own car layouts.
+
+Handles, mirrors, wipers and the exhaust are built as small clean shapes (they cost part of the triangle budget).
+Every part of a build is tagged in the file for the game to use if it wants to; see
+[docs/CAR_PARTS.md](docs/CAR_PARTS.md). The 3D surface **part colours** shows the tags.
 
 ## Status bar
 

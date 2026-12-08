@@ -16,6 +16,10 @@ GLASS = (36, 48, 62)                  # the game tells glass from trim by this h
 GLASS_SHADE = 0.9
 LAMPS = {"headlight": (255, 250, 214), "taillight": (222, 22, 34), "indicator": (255, 150, 20)}
 PLATE_GREY = (205, 208, 212)          # stays inside the game's "light grey plate" range after shading, front and rear
+PARTS_VERSION = 1                     # of the part tags in a model file; docs/CAR_PARTS.md
+PARTS = ("body", "roof", "door_line", "handle", "mirror", "mirror_glass", "windscreen", "rear_window", "side_window",
+         "bumper", "skirt", "plate", "grille", "trim", "underside", "wiper", "exhaust", "headlight", "taillight", "indicator",
+         "side_indicator", "tyre", "rim")
 
 
 def shade(normals):
@@ -25,8 +29,8 @@ def shade(normals):
 
 def vertex_colours(material, base, normals):
     """Corner colours 0..1 as the game expects them. base: RGB 0..255 per corner (N, 3); normals: (N, 3)."""
-    if material == "paint":
-        return np.repeat(np.minimum(shade(normals) / SHADE_MAX, 1.0)[:, None], 3, axis=1)
+    if material == "paint":  # base 255 is the car's colour itself, less is a darker shade of it (door lines, handles)
+        return np.minimum(shade(normals)[:, None] * base / 255 / SHADE_MAX, 1.0)
     if material == "glass":
         return np.tile(np.array(GLASS) * GLASS_SHADE / 255, (len(normals), 1))
     if material in LAMPS:                                             # lamps keep their full colour

@@ -91,7 +91,8 @@ def write_game_glb(path, nodes, paint, extras=None):
     for node in nodes:
         primitives = [{"attributes": {"POSITION": add(part["positions"].astype("<f4"), bounds=True),
                                       "NORMAL": add(part["normals"]), "COLOR_0": add(part["colours"])},
-                       "material": game.MATERIALS.index(part["material"]), "mode": 4} for part in node["primitives"]]
+                       "material": game.MATERIALS.index(part["material"]), "mode": 4,
+                       **({"extras": part["extras"]} if part.get("extras") else {})} for part in node["primitives"]]
         meshes.append({"name": node["name"], "primitives": primitives})
         out_nodes.append({"name": node["name"], "mesh": len(meshes) - 1,
                           "translation": [float(x) for x in node.get("translation", (0, 0, 0))]})
@@ -138,7 +139,7 @@ def read_glb(path):
         for part in document["meshes"][node["mesh"]]["primitives"]:
             positions = read(part["attributes"]["POSITION"])
             indices = read(part["indices"]) if "indices" in part else np.arange(len(positions))
-            parts.append({"material": document["materials"][part["material"]]["name"],
+            parts.append({"material": document["materials"][part["material"]]["name"], "extras": part.get("extras", {}),
                           "colours": read(part["attributes"]["COLOR_0"]),
                           "positions": positions, "indices": indices.reshape(-1, 3)})
         nodes[node["name"]] = {"translation": node.get("translation", [0, 0, 0]), "primitives": parts}

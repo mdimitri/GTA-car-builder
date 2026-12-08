@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 
 from . import APP_ID, VERSION, config, exporter, logs
 from .jobs import git_state
-from .lowpoly import align as shapes3d, params as build_params, spec as specs
+from .lowpoly import align as shapes3d, detect as part_finder, params as build_params, spec as specs
 from .lowpoly.run import TaskError, run_task
 from .variation import vary_build
 
@@ -112,7 +112,7 @@ def register(app, db, store, data, state, need, scorer):
         return root / str(model_id)
 
     titles = {"prepare": "Preparing the mesh", "build": "Low-poly build", "edges": "Finding creases",
-              "colours": "Photo colours"}
+              "colours": "Photo colours", "detect": "Finding parts"}
 
     def task(folder, request, model_id):
         with lock:
@@ -392,6 +392,41 @@ def register(app, db, store, data, state, need, scorer):
             shutil.rmtree(scratch, ignore_errors=True)
         logs.event(f"model-{model_id}", "colours from the photo: %s", found)
         return {**found, "iou": job["camera"]["iou"]}
+
+    @app.post("/api/models/{model_id}/parts/detect")
+    @exclusive
+    def detect_parts(model_id: int, body: dict = Body(default={})):
+        """Proposed outlines of windows, lamps, plates and the other parts, merged with the drawn ones.
+
+        Nothing is saved here. body: {"spec": the editor's current spec}; without it the saved one.
+        """
+        model = need("model", model_id)
+        job = db.get("job", model["job_id"])
+        try:
+            current = specs.validate(body["spec"]) if body.get("spec") else latest_spec(model_id)["data"]
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        mesh = store.path(job["output_sha256"], "glb")
+        if not mesh.exists() or not (folder_of(model_id) / "half.npz").exists():
+            raise HTTPException(404, "the mesh of this model is missing; prepare it again under Mesh")
+        camera = camera_of(job)
+        cutout = db.get("cutout", job["cutout_id"])
+        path = store.path(cutout["sha256"], "png") if cutout else None
+        scratch = folder_of(model_id) / "parts"
+        shutil.rmtree(scratch, ignore_errors=True)
+        found = task(scratch, {"task": "detect", "mesh": str(mesh),
+                               "cutout": str(path), "camera": camera if path and path.exists() else None,
+                               "align": model["align"], "wheels": shapes3d.complete(model["wheels"]),
+                               "views": model["info"]["views"],
+                               "half": str(folder_of(model_id) / "half.npz")}, model_id)
+        shutil.rmtree(scratch, ignore_errors=True)
+        logs.event(f"model-{model_id}", "parts detected: %s", [(p["kind"], p["view"], p["source"], p["confidence"])
+                                                              for p in found["parts"]])
+        merged, added, skipped, replaced = part_finder.merge(current, found["parts"])
+        logs.event(f"model-{model_id}", "parts merged: %s added, %s left out for hand-drawn ones, %s earlier "
+                   "proposals replaced", added, skipped, replaced)
+        return {"spec": merged, "added": added, "skipped": skipped, "replaced": replaced,
+                "problems": found["problems"], "facts": found["facts"]}
 
     # ---- build and export ----------------------------------------------------------------------
 
