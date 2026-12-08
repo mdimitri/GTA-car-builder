@@ -436,7 +436,7 @@ def segment_parts(folder, request):
     say("Segmentation: matching the pieces to the parts", 0.93)
     views = rectify.shape_views(v, f, request["views"])
     parts, summary = match.match(request["parts"], views, found["points"], found["normals"], found["pieces"],
-                                 log=lambda text: print(text, flush=True))
+                                 log=lambda text: print(text, flush=True), tuning=request.get("tuning"))
     step(f"segment: {summary}", t)
     return {"parts": parts, **summary}
 

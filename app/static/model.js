@@ -608,6 +608,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         model.segmentation_missing ? help(`Segmentation of the low-poly triangles is not installed (${model.segmentation_missing}); run setup.ps1 -Parts.`)
           : h('button', { onclick: action(() => parts.findParts(false)) }, 'Find without segmenting'),
         h('button', { onclick: parts.undo }, 'Undo'), h('button', { onclick: parts.redo }, 'Redo')),
+      parts.tuningPanel(!model.segmentation_missing),
       summary,
       h('div', { class: 'row' }, h('label', {}, 'Part', list), h('label', {}, snap, 'snap to the corners of the mesh'),
         h('label', {}, coloured, 'a colour for each kind of part')),

@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 
 from . import APP_ID, VERSION, config, exporter, logs
 from .jobs import git_state
-from .lowpoly import align as shapes3d, detect as part_finder, error, params as build_params, partseg, spec as specs
+from .lowpoly import align as shapes3d, detect as part_finder, error, match as matching, params as build_params, partseg, spec as specs
 from .lowpoly.glb import read_glb
 from .lowpoly.run import TaskError, run_task
 from .variation import vary_build
@@ -199,6 +199,7 @@ def register(app, db, store, data, state, need, scorer):
                            db.query("SELECT * FROM build WHERE model_id=? ORDER BY id DESC LIMIT 50", (model_id,))]
         model["build_params"] = build_params.PARAMS
         model["segmentation_missing"] = partseg.missing()
+        model["part_tuning"] = matching.TUNING
         model["build_defaults"] = build_params.defaults(state["settings"]["profile"])
         model["build_values"] = build_values(model)
         model["colours"] = saved_settings(model)["colours"]
@@ -429,12 +430,14 @@ def register(app, db, store, data, state, need, scorer):
         """Proposed outlines of windows, lamps, plates and the other parts, merged with the drawn ones.
 
         Nothing is saved here. body: {"spec": the editor's current spec; without it the saved one,
-        "segment": true to take the outlines from the segmented pieces of the newest build where they agree}.
+        "segment": true to take the outlines from the segmented pieces of the newest build where they agree,
+        "tuning": values of match.TUNING}.
         """
         model = need("model", model_id)
         job = db.get("job", model["job_id"])
         try:
             current = specs.validate(body["spec"]) if body.get("spec") else latest_spec(model_id)["data"]
+            tuning = matching.check_tuning(body.get("tuning"))
         except ValueError as exc:
             raise HTTPException(422, str(exc))
         built = None
@@ -462,23 +465,28 @@ def register(app, db, store, data, state, need, scorer):
         shutil.rmtree(scratch, ignore_errors=True)
         logs.event(f"model-{model_id}", "parts detected: %s", [(p["kind"], p["view"], p["source"], p["confidence"])
                                                               for p in found["parts"]])
+        sure = [p for p in found["parts"] if p["confidence"] >= tuning["min_confidence"]]
+        if len(sure) < len(found["parts"]):
+            logs.event(f"model-{model_id}", "parts left out as less certain than %s: %s",
+                       tuning["min_confidence"], len(found["parts"]) - len(sure))
+            found["parts"] = sure
         segmented = None
         if built:
-            segmented = segment(model, built, found)
+            segmented = segment(model, built, found, tuning)
         merged, added, skipped, replaced = part_finder.merge(current, found["parts"])
         logs.event(f"model-{model_id}", "parts merged: %s added, %s left out for hand-drawn ones, %s earlier "
                    "proposals replaced", added, skipped, replaced)
         return {"spec": merged, "added": added, "skipped": skipped, "replaced": replaced,
                 "problems": found["problems"], "facts": found["facts"], "segmented": segmented}
 
-    def segment(model, built, found):
+    def segment(model, built, found, tuning):
         """Refine found["parts"] with the segmentation of the build. A failure leaves them as the finder had them."""
         model_id = model["id"]
         cache = folder_of(model_id) / f"pieces-{logs.digest(built)[:16]}.npz"
         scratch = folder_of(model_id) / "segment"
         shutil.rmtree(scratch, ignore_errors=True)
         request = {"task": "segment", "built": str(built), "views": model["info"]["views"], "parts": found["parts"],
-                   "cache": str(cache)}
+                   "cache": str(cache), "tuning": tuning}
         try:
             # the card is only needed when the pieces of this build are not stored yet
             with (contextlib.nullcontext() if cache.exists() else app.state.manager.borrow_gpu()):

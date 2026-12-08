@@ -487,6 +487,38 @@ export function outlineEditor(model, onSaved) {
     found.replaceChildren(...parts);
   }
 
+  // How finding and matching behave: sliders with tooltips, remembered in this browser.
+  const tuned = () => {
+    try { return JSON.parse(localStorage.getItem('partTuning')) || {}; } catch { return {}; }
+  };
+  const tuningValues = () => {
+    const saved = tuned();
+    return Object.fromEntries((model.part_tuning || []).filter((k) => saved[k.name] >= k.min && saved[k.name] <= k.max)
+      .map((k) => [k.name, saved[k.name]]));
+  };
+
+  // segmenting: whether to show the knobs that only matter when the low-poly car is segmented
+  function tuningPanel(segmenting) {
+    const knobs = (model.part_tuning || []).filter((k) => segmenting || !k.segment);
+    const rows = h('div', { class: 'form wide' });
+    const fill = () => rows.replaceChildren(...knobs.flatMap((k) => {
+      const start = tuningValues()[k.name] ?? k.default;
+      const input = h('input', { type: 'range', min: k.min, max: k.max, step: k.step });
+      input.value = start;
+      const text = h('span', { class: 'muted' }, `${start} ${k.unit} (default ${k.default})`);
+      input.addEventListener('input', () => {
+        text.textContent = `${input.value} ${k.unit} (default ${k.default})`;
+        localStorage.setItem('partTuning', JSON.stringify({ ...tuned(), [k.name]: Number(input.value) }));
+      });
+      return [h('span', { title: k.help }, k.label, ' ', help(k.help)), h('span', { title: k.help }, h('span', { class: 'slider' }, input, text))];
+    }));
+    fill();
+    return h('details', { class: 'group' }, h('summary', {}, segmenting ? 'Segmentation settings' : 'Finding settings'), rows,
+      h('div', { class: 'row actions' },
+        h('button', { class: 'small', onclick: () => { localStorage.removeItem('partTuning'); fill(); } }, 'Reset to defaults'),
+        h('span', { class: 'muted' }, 'Used the next time you find parts.')));
+  }
+
   // segment: also segment the newest low-poly build and take outlines from its pieces where they agree
   async function findParts(segment) {
     if (busy) return;
@@ -497,7 +529,7 @@ export function outlineEditor(model, onSaved) {
     watchers.forEach((tell) => tell());
     try {
       if (timer) await save(); else await saving;
-      const result = await api(`models/${model.id}/parts/detect`, { method: 'POST', json: { spec, segment: segmenting } });
+      const result = await api(`models/${model.id}/parts/detect`, { method: 'POST', json: { spec, segment: segmenting, tuning: tuningValues() } });
       busy = false;
       remember();
       spec = result.spec;
@@ -725,6 +757,7 @@ export function outlineEditor(model, onSaved) {
     h('div', { class: 'row actions' },
       h('button', { class: 'primary', onclick: action(findParts) }, 'Find parts automatically'),
       help('Proposes windows, lamps, indicators, plates, grille, bumpers, skirts, door lines, handles, mirrors, wipers and exhaust from the mesh and the photo. What you have drawn or accepted is never changed. Check every proposal: small parts and anything the photo does not show are guesses.')),
+    tuningPanel(false),
     found,
     h('div', { class: 'toolbar' }, h('span', { class: 'tool-label' }, 'View'), viewBar,
       h('span', { class: 'tool-label' }, 'Add'),
@@ -803,6 +836,7 @@ export function outlineEditor(model, onSaved) {
     accept,
     drop,
     findParts,
+    tuningPanel,
     undo: () => step(undo, redo),
     redo: () => step(redo, undo),
   };

@@ -122,6 +122,10 @@ finder proposes, that part takes their outline (source **matched to the segmente
 separate pieces becomes several elements. Everywhere else the finder's outline stays. The network goes by shape alone,
 so flat things such as plates and lamps without a rim of their own may well not be matched.
 
+**Segmentation settings** (with tooltips) tune how much is caught: the least certainty a proposal needs, how strictly
+pieces must agree, growing or shrinking the taken outlines, how large and how many pieces may be used, and how closely
+the outline follows them. They are remembered in the browser and used the next time parts are found.
+
 It needs the graphics card: it waits for an empty job queue and the shape model is set aside and loaded again
 afterwards. The pieces of a build are kept, so finding parts again on the same build is quick.
 

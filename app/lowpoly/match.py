@@ -27,6 +27,54 @@ NEAR = 0.035               # metres: how far a view pixel may be from the sample
 MOST_POINTS = 24
 
 
+def _knob(name, label, unit, low, high, step, default, help_text, segment=True):
+    return {"name": name, "label": label, "unit": unit, "min": low, "max": high, "step": step, "default": default,
+            "help": help_text, "segment": segment}
+
+
+# What can be tuned when finding parts. The editor draws its sliders and tooltips from this table.
+TUNING = (
+    _knob("min_confidence", "Least certainty", "0 to 1", 0, 0.9, 0.05, 0,
+          "Proposals the finder is less sure of than this are left out. Raise it to get fewer, surer parts; "
+          "above about 0.5 most guesses at the usual place go.", segment=False),
+    _knob("strictness", "Match strictness", "x", 0.5, 1.6, 0.05, 1.0,
+          "How well segmented pieces must agree with a proposed part before the part takes their shape. Lower "
+          "catches more parts but takes more wrong pieces; higher keeps the finder's outline more often."),
+    _knob("grow_mm", "Grow or shrink", "mm", -40, 60, 5, 0,
+          "Widens (+) or tightens (-) every outline taken from the pieces, so it catches more or fewer triangles."),
+    _knob("largest", "Largest piece", "x the part", 1.1, 4.0, 0.1, LARGEST,
+          "A piece larger than this many times the proposed part is taken to be something else. Raise it if big "
+          "pieces are being missed; lower it if a part swallows its surroundings."),
+    _knob("inside", "Extra pieces inside", "share", 0.4, 0.95, 0.01, INSIDE,
+          "A second or further piece is added only if this share of it lies inside the proposed part. Lower "
+          "gathers more pieces, higher stays tidier."),
+    _knob("pieces", "Most pieces per part", "pieces", 1, 12, 1, MOST_PIECES,
+          "How many segmented pieces may be put together to make one part."),
+    _knob("detail_mm", "Outline simplification", "mm", 5, 50, 1, 14,
+          "How far a taken outline may stray from its pieces. Smaller follows them closely with more points."),
+)
+
+
+def check_tuning(values):
+    """All knobs, with the given ones converted and range checked. Raises ValueError naming the knob."""
+    out = {k["name"]: k["default"] for k in TUNING}
+    known = {k["name"]: k for k in TUNING}
+    if values is not None and not isinstance(values, dict):
+        raise ValueError("tuning must be an object")
+    for name, value in (values or {}).items():
+        knob = known.get(name)
+        if not knob:
+            raise ValueError(f"unknown part setting {name}")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name}: must be a number")
+        if not np.isfinite(number) or not knob["min"] <= number <= knob["max"]:
+            raise ValueError(f"{name}: must be from {knob['min']} to {knob['max']}")
+        out[name] = int(round(number)) if name == "pieces" else number
+    return out
+
+
 def pixel_points(view, points, normals, mirrored):
     """For every pixel of a drawing view, the index of the sample point seen there, or -1.
 
@@ -111,22 +159,22 @@ class Sheet:
         return None
 
 
-def best_pieces(sheet, target):
+def best_pieces(sheet, target, largest=LARGEST, inside_share=INSIDE, most=MOST_PIECES):
     """(selected pixels, agreement, number of pieces) of the pieces that together cover `target` best, or None."""
     inside = target.ravel()[sheet.pixels]
     wanted = int(inside.sum())
     if wanted < 12 or not len(sheet.areas):
         return None
     shared = sheet.footprints[:, inside].sum(1)
-    fits = (sheet.areas >= 6) & (sheet.areas <= LARGEST * wanted) & (shared > 0)
+    fits = (sheet.areas >= 6) & (sheet.areas <= largest * wanted) & (shared > 0)
     if not fits.any():
         return None
     agreement = shared / np.maximum(sheet.areas + wanted - shared, 1)
     first = int(np.argmax(np.where(fits, agreement, -1)))
     chosen = sheet.footprints[first].copy()
     score, count = float(agreement[first]), 1
-    precise = np.nonzero(fits & (shared >= INSIDE * sheet.areas))[0]
-    while count < MOST_PIECES and len(precise):
+    precise = np.nonzero(fits & (shared >= inside_share * sheet.areas))[0]
+    while count < most and len(precise):
         union = sheet.footprints[precise] | chosen
         grown = (union & inside).sum(1) / np.maximum((union | inside).sum(1), 1)
         k = int(np.argmax(grown))
@@ -135,6 +183,17 @@ def best_pieces(sheet, target):
         chosen, score, count = union[k], float(grown[k]), count + 1
         precise = np.delete(precise, k)
     return chosen, score, count
+
+
+def grown(sheet, mask, metres):
+    """The area made wider (or, if negative, narrower) by this much, kept on the car."""
+    steps = int(round(abs(metres) / sheet.px))
+    if not steps:
+        return mask
+    change = ndimage.binary_dilation if metres > 0 else ndimage.binary_erosion
+    out = change(np.pad(mask, steps + 1), iterations=steps)[steps + 1:-steps - 1, steps + 1:-steps - 1]
+    out = out & sheet.surface
+    return out if out.any() else mask
 
 
 def split(sheet, selected, several):
@@ -149,12 +208,14 @@ def split(sheet, selected, several):
     return [ndimage.binary_fill_holes(labels == i) for i in (keep[:4] if several else keep[:1])]
 
 
-def match(parts, views, points, normals, pieces, log=print):
+def match(parts, views, points, normals, pieces, log=print, tuning=None):
     """(parts, summary): the finder's parts, with outlines taken from the segmentation wherever it agrees.
 
     parts: from detect.detect. views: rectify.shape_views of the low-poly car. points, normals: (N, 3) samples on it.
     pieces: (K, N) booleans, which samples each piece has. A matched part has source "segment".
+    tuning: values of TUNING; the defaults where not given.
     """
+    knobs = check_tuning(tuning)
     pieces = np.asarray(pieces, bool)
     points, normals = np.asarray(points, np.float64), np.asarray(normals, np.float64)
     sheets, out, group, matched, tried = {}, [], 0, 0, 0
@@ -168,8 +229,8 @@ def match(parts, views, points, normals, pieces, log=print):
         sheet = sheets[name]
         tried += 1
         target = sheet.fill(specs.polygons(item)) & sheet.surface
-        found = best_pieces(sheet, target)
-        needed = NEEDED.get(item.get("source"), NEEDED["typical"])
+        found = best_pieces(sheet, target, knobs["largest"], knobs["inside"], knobs["pieces"])
+        needed = min(0.95, NEEDED.get(item.get("source"), NEEDED["typical"]) * knobs["strictness"])
         if found is None or found[1] < needed:
             log(f"match: {kind:11s} {name:5s} stays as found (best agreement "
                 f"{0 if found is None else found[1]:.2f}, needed {needed})")
@@ -178,14 +239,15 @@ def match(parts, views, points, normals, pieces, log=print):
         selected, score, count = found
         shapes = []
         for area in split(sheet, selected, kind in SEVERAL):
-            outline = sheet.outline(area)
+            outline = sheet.outline(grown(sheet, area, knobs["grow_mm"] / 1000), knobs["detail_mm"] / 1000)
             if outline:
                 shapes.append({"kind": kind, "view": name, "points": outline, "source": "segment",
                                "confidence": round(float(min(0.95, 0.35 + 0.65 * score)), 2)})
         # the outline has to keep the agreement: a ragged selection can simplify into something else
         if shapes:
             drawn = sheet.fill([s["points"] for s in shapes]) & sheet.surface
-            kept = float((drawn & target).sum() / max(1, (drawn | target).sum()))
+            wanted = grown(sheet, target, knobs["grow_mm"] / 1000)  # growing must not count against the match
+            kept = float((drawn & wanted).sum() / max(1, (drawn | wanted).sum()))
         if not shapes or kept < 0.8 * needed:
             log(f"match: {kind:11s} {name:5s} stays as found (the pieces give no usable outline)")
             out.append(item)

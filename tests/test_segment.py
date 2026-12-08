@@ -39,8 +39,9 @@ class MatchTests(unittest.TestCase):
         p = self.points
         return (p[:, 0] > 1.98) & (p[:, 2] >= z0) & (p[:, 2] <= z1) & (p[:, 1] >= y0) & (p[:, 1] <= y1)
 
-    def run_match(self, parts, pieces):
-        found, summary = match.match(parts, self.views, self.points, self.normals, np.array(pieces), log=lambda t: None)
+    def run_match(self, parts, pieces, **tuning):
+        found, summary = match.match(parts, self.views, self.points, self.normals, np.array(pieces), log=lambda t: None,
+                                     tuning=tuning)
         specs.validate({"schema": 1, "shapes": found})
         return found, summary
 
@@ -52,6 +53,21 @@ class MatchTests(unittest.TestCase):
         self.assertEqual([s["source"] for s in found], ["segment"])
         corners = np.array(found[0]["points"])
         np.testing.assert_allclose((*corners.min(0), *corners.max(0)), (0.40, 0.50, 0.70, 0.66), atol=0.03)
+
+    def test_the_knobs_change_what_is_caught(self):
+        proposals = [proposal("lamp", "front", 0.44, 0.52, 0.76, 0.70)]
+        pieces = [self.piece(0.40, 0.70, 0.50, 0.66)]
+        loose = [proposal("lamp", "front", 0.49, 0.52, 0.81, 0.70)]  # only partly over the piece
+        self.assertEqual(self.run_match(loose, pieces, strictness=0.5)[1]["matched"], 1)
+        self.assertEqual(self.run_match(loose, pieces, strictness=1.6)[1]["matched"], 0)
+
+        def width(found):
+            return np.ptp(np.array(found[0]["points"])[:, 0])
+
+        plain, _ = self.run_match(proposals, pieces)
+        wider, _ = self.run_match(proposals, pieces, grow_mm=40)
+        self.assertEqual(wider[0]["source"], "segment")
+        self.assertGreater(width(wider), width(plain) + 0.04)
 
     def test_a_piece_on_the_left_half_counts_too(self):
         found, _ = self.run_match([proposal("lamp", "front", 0.42, 0.50, 0.72, 0.68)],
@@ -80,6 +96,11 @@ class MatchTests(unittest.TestCase):
         masks[2, 100:300] = True
         masks[3, 101:300] = True   # near copy of the better one above
         masks[4, 500:600] = True
+        self.assertEqual(match.check_tuning({"pieces": "3"})["pieces"], 3)
+        self.assertEqual(match.check_tuning(None)["strictness"], 1.0)
+        for bad in ({"strictness": 9}, {"nope": 1}, {"grow_mm": "x"}, [1]):
+            with self.assertRaises(ValueError):
+                match.check_tuning(bad)
         self.assertEqual(sorted(partseg.pieces_from(masks, np.array([0.9, 0.9, 0.8, 0.7, 0.6]))), [2, 4])
 
 
