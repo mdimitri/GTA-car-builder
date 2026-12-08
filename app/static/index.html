@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vehicle Builder</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="data:,">
+  <script type="importmap">
+    {"imports": {"three": "/static/vendor/three/three.module.min.js", "three/addons/": "/static/vendor/three/addons/"}}
+  </script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="#/">Vehicle Builder</a>
+    <nav>
+      <a href="#/">Vehicles</a>
+      <a href="#/search">Search photos</a>
+      <a href="#/jobs">Job history</a>
+      <a href="#/settings">Settings</a>
+      <a href="#/logs">Logs</a>
+    </nav>
+    <span id="engine"></span>
+  </header>
+  <main id="main"></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

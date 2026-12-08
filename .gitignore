@@ -1,0 +1,17 @@
+# environment, third-party code and model weights (see README)
+/venv/
+/python/
+/cache/
+/hf_cache/
+/repo/
+/tmp/
+/logs/
+__pycache__/
+
+# the app's own files: your settings (may hold an API key) and everything it makes
+/settings.json
+/settings.json.tmp
+/data/
+
+# local work log
+/LOG.md

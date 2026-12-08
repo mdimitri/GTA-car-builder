@@ -1,0 +1,111 @@
+"""The hand-drawn part of a model: windows, screens, bumpers, lamps, plates, trim and door lines.
+
+side view:        u = x (forward), v = y (up), the right-hand side of the vehicle
+front, rear view: u = z (right of the vehicle), v = y; only the half u >= 0 is used and then mirrored
+"""
+import math
+
+SCHEMA = 1
+VIEWS = ("side", "front", "rear")
+KINDS = {  # kind: views it may be drawn in
+    "window": ("side",),
+    "screen": ("front", "rear"),
+    "lamp": VIEWS,
+    "plate": ("front", "rear"),
+    "bumper": VIEWS,
+    "trim": VIEWS,
+    "door_line": ("side",),
+}
+LINE_KINDS = ("door_line",)
+LINE_WIDTH = 0.014
+MAX_SHAPES, MAX_POINTS = 120, 64
+
+# face labels in the built model
+PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE = range(10)
+PRIORITY = ("bumper", "trim", "door_line", "plate", "lamp", "window", "screen")  # later wins
+
+
+def label_of(shape):
+    if shape["kind"] == "lamp":
+        return {"front": LAMP_FRONT, "rear": LAMP_REAR, "side": LAMP_SIDE}[shape["view"]]
+    return {"window": GLASS, "screen": GLASS, "bumper": BUMPER, "plate": PLATE, "trim": TRIM,
+            "door_line": DOOR_LINE}[shape["kind"]]
+
+
+def empty():
+    return {"schema": SCHEMA, "shapes": []}
+
+
+def _crosses(a, b, c, d):
+    def side(p, q, r):
+        value = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return (value > 1e-12) - (value < -1e-12)
+    return side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+
+
+def self_intersects(points):
+    n = len(points)
+    return any(_crosses(points[i], points[(i + 1) % n], points[j], points[(j + 1) % n])
+               for i in range(n) for j in range(i + 2, n) if (j + 1) % n != i)
+
+
+def validate(data):
+    """Return the cleaned spec or raise ValueError saying which shape is wrong and why."""
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA or not isinstance(data.get("shapes"), list):
+        raise ValueError(f'a spec is {{"schema": {SCHEMA}, "shapes": [...]}}')
+    if len(data["shapes"]) > MAX_SHAPES:
+        raise ValueError(f"at most {MAX_SHAPES} shapes")
+    clean = []
+    for number, shape in enumerate(data["shapes"], 1):
+        where = f"shape {number}"
+        if not isinstance(shape, dict) or shape.get("kind") not in KINDS:
+            raise ValueError(f"{where}: unknown kind")
+        kind, view = shape["kind"], shape.get("view")
+        if view not in KINDS[kind]:
+            raise ValueError(f"{where}: a {kind} cannot be drawn in the {view} view")
+        try:
+            points = [[round(float(u), 4), round(float(v), 4)] for u, v in shape["points"]]
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"{where}: bad points")
+        if not all(math.isfinite(c) and abs(c) <= 30 for p in points for c in p):
+            raise ValueError(f"{where}: points out of range")
+        least = 2 if kind in LINE_KINDS else 3
+        if not least <= len(points) <= MAX_POINTS:
+            raise ValueError(f"{where}: a {kind} needs {least} to {MAX_POINTS} points")
+        if kind not in LINE_KINDS and self_intersects(points):
+            raise ValueError(f"{where}: the {kind} outline crosses itself")
+        clean.append({"kind": kind, "view": view, "points": points})
+    return {"schema": SCHEMA, "shapes": clean}
+
+
+def polygons(shape):
+    """The shape as closed polygons; a line becomes one thin strip per segment."""
+    if shape["kind"] not in LINE_KINDS:
+        return [shape["points"]]
+    strips = []
+    for (ax, ay), (bx, by) in zip(shape["points"], shape["points"][1:]):
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        if length < 1e-4:
+            continue
+        nx, ny = -dy / length * LINE_WIDTH / 2, dx / length * LINE_WIDTH / 2
+        strips.append([[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]])
+    return strips
+
+
+def warnings(data):
+    """Things that are allowed but usually a mistake."""
+    notes = []
+    for view in VIEWS:
+        bumpers = [s for s in data["shapes"] if s["view"] == view and s["kind"] == "bumper"]
+        for lamp in (s for s in data["shapes"] if s["view"] == view and s["kind"] == "lamp"):
+            u = [p[0] for p in lamp["points"]]
+            low = min(p[1] for p in lamp["points"])
+            for bumper in bumpers:
+                bu = [p[0] for p in bumper["points"]]
+                if min(u) < max(bu) and max(u) > min(bu) and low < max(p[1] for p in bumper["points"]) - 0.005:
+                    notes.append(f"A {view} lamp overlaps the bumper band.")
+                    break
+    if not any(s["kind"] in ("window", "screen") for s in data["shapes"]):
+        notes.append("No windows or screens are drawn yet.")
+    return sorted(set(notes))

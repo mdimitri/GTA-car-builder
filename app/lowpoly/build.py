@@ -1,0 +1,417 @@
+"""Half mesh + drawn spec -> low-poly model with paint, glass and trim, four wheels, and its checks."""
+import time
+
+import numpy as np
+from scipy import ndimage
+from scipy.spatial import cKDTree
+
+from . import spec as specs
+from .align import SEAM, compact, mirrored, split_edges
+from .glb import read_glb, write_glb
+from .render import project, raster, view_raster
+from .simplify import Simplifier
+
+COARSE_FACES = 14000
+FACING = {"side": (0, 0, 1.0), "front": (1.0, 0, 0), "rear": (-1.0, 0, 0)}
+TRIM_COLOURS = {
+    specs.BUMPER: (38, 40, 44), specs.LAMP_FRONT: (236, 232, 196), specs.LAMP_REAR: (172, 26, 26),
+    specs.PLATE: (236, 236, 236), specs.TRIM: (56, 58, 62), specs.DOOR_LINE: (26, 26, 28),
+    specs.UNDER: (14, 14, 16), specs.LAMP_SIDE: (230, 140, 20),
+}
+TYRE, RIM = (30, 30, 33), (172, 176, 182)
+GLASS_COLOUR = (44, 58, 74)
+NODES = ("body", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr")
+TOLERANCE = 0.008
+
+
+# ---------------------------------------------------------------- geometry
+
+def remove_wheels(v, f, wheels):
+    """Drop the generated wheels: the game gets separate, clean ones."""
+    centre = v[f].mean(1)
+    gone = np.zeros(len(f), bool)
+    radius = wheels["radius"] * 1.12
+    for axle in (wheels["front_x"], wheels["rear_x"]):
+        gone |= (((centre[:, 0] - axle) ** 2 + (centre[:, 1] - wheels["radius"]) ** 2 < radius ** 2)
+                 & (centre[:, 2] > wheels["z"] - wheels["width"] / 2 - 0.03))
+    return compact(v, f[~gone])
+
+
+def coarsen(v, f, target=COARSE_FACES):
+    """Fast first reduction (MeshLab), so the careful pass has thousands of faces, not hundreds of thousands."""
+    if len(f) <= target:
+        return v, f
+    import pymeshlab
+    meshes = pymeshlab.MeshSet()
+    meshes.add_mesh(pymeshlab.Mesh(np.asarray(v, np.float64), np.asarray(f, np.int32)))
+    meshes.meshing_decimation_quadric_edge_collapse(targetfacenum=int(target), preserveboundary=True,
+                                                    boundaryweight=2.0, preservenormal=True)
+    out = meshes.current_mesh()
+    return compact(np.array(out.vertex_matrix(), np.float64), np.array(out.face_matrix(), np.int64))
+
+
+def snap_seam(v, f):
+    v = v.copy()
+    v[v[:, 2] <= SEAM, 2] = 0.0
+    a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    flat_on_plane = (v[f][:, :, 2] == 0).all(1)  # would be doubled by mirroring
+    return compact(v, f[(area > 1e-10) & ~flat_on_plane])
+
+
+def in_polygon(points, polygon):
+    x, y = points[:, 0], points[:, 1]
+    inside = np.zeros(len(points), bool)
+    for (ax, ay), (bx, by) in zip(polygon, polygon[1:] + polygon[:1]):
+        if ay == by:
+            continue
+        crosses = (ay > y) != (by > y)
+        inside ^= crosses & (x < (bx - ax) * (y - ay) / (by - ay) + ax)
+    return inside
+
+
+def cut_shapes(v, f, shapes):
+    """Add straight mesh edges along every outline."""
+    labels = np.zeros(len(f), np.int64)
+    for shape in shapes:
+        view = shape["view"]
+        for polygon in specs.polygons(shape):
+            for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+                a, b = np.array(a), np.array(b)
+                along = b - a
+                length = np.linalg.norm(along)
+                if length < 1e-4:
+                    continue
+                u, vv, _ = project(v, view)
+                value = (along[0] * (vv - a[1]) - along[1] * (u - a[0])) / length
+
+                def near_segment(points, a=a, along=along, length=length, view=view):
+                    pu, pv, depth = project(points, view)
+                    t = ((pu - a[0]) * along[0] + (pv - a[1]) * along[1]) / length ** 2
+                    margin = 0.004 / length
+                    near = (t >= -margin) & (t <= 1 + margin)
+                    return near if view == "side" else near & (depth > 0)
+
+                v, f, labels = split_edges(v, f, value, labels, near_segment)
+    return v, f
+
+
+def paint_faces(v, f, shapes):
+    """Label the faces that lie inside an outline, face the viewer of that view and are not hidden."""
+    labels = np.full(len(f), specs.PAINT)
+    corners = v[f]
+    centre = corners.mean(1)
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+    untouched, cache = [], {}
+    ordered = sorted(enumerate(shapes), key=lambda item: specs.PRIORITY.index(item[1]["kind"]))
+    for number, shape in ordered:
+        view = shape["view"]
+        if view not in cache:
+            index, depth, bounds = view_raster(v, f, view, 0.01)
+            cu, cv, cd = project(centre, view)
+            column = np.clip(((cu - bounds[0]) / 0.01).astype(int), 0, index.shape[1] - 1)
+            row = np.clip(((cv - bounds[1]) / 0.01).astype(int), 0, index.shape[0] - 1)
+            front_most = ndimage.maximum_filter(depth, 1)[row, column]
+            seen = (normal @ FACING[view] > 0.2) & (front_most - cd < 0.07)
+            if view != "side":
+                seen &= cd > 0
+            cache[view] = (np.column_stack((cu, cv)), seen)
+        points, seen = cache[view]
+        hit = np.zeros(len(f), bool)
+        for polygon in specs.polygons(shape):
+            hit |= in_polygon(points, polygon)
+        hit &= seen
+        labels[hit] = specs.label_of(shape)
+        if not hit.any():
+            untouched.append(number + 1)
+    return labels, sorted(untouched)
+
+
+def wheelhouse(wheels, segments=8):
+    """Dark half discs behind the wheels so one cannot see into the body."""
+    v, f = [], []
+    z = max(0.01, wheels["z"] - wheels["width"] / 2 - 0.02)
+    radius = wheels["radius"] * 1.14
+    for axle in (wheels["front_x"], wheels["rear_x"]):
+        start = len(v)
+        v.append((axle, wheels["radius"], z))
+        for i in range(segments + 1):
+            angle = np.pi * i / segments
+            v.append((axle + radius * np.cos(angle), wheels["radius"] + radius * np.sin(angle), z))
+        f += [(start, start + 1 + i, start + 2 + i) for i in range(segments)]
+    return np.array(v, float), np.array(f)
+
+
+def wheel_mesh(radius, width, segments, side):
+    """A wheel centred on its hub, axle along z; side +1 = outer face toward +z. Returns (v, f, colours)."""
+    angle = np.linspace(0, 2 * np.pi, segments, endpoint=False)
+    ring = np.column_stack((np.cos(angle), np.sin(angle)))
+    outer, inner = width / 2, -width / 2
+    rim = radius * 0.62
+    v, f, colours = [], [], []
+
+    def add_ring(r, z):
+        start = len(v)
+        v.extend((r * x, r * y, z) for x, y in ring)
+        return start
+
+    def band(a, b, colour):
+        for i in range(segments):
+            j = (i + 1) % segments
+            f.extend(((a + i, b + i, b + j), (a + i, b + j, a + j)))
+            colours.extend((colour, colour))
+
+    def disc(a, z, colour, facing):
+        hub = len(v)
+        v.append((0, 0, z))
+        for i in range(segments):
+            j = (i + 1) % segments
+            f.append((hub, a + i, a + j) if facing > 0 else (hub, a + j, a + i))
+            colours.append(colour)
+
+    band(add_ring(radius, outer), add_ring(radius, inner), TYRE)                  # tread
+    lip, edge = add_ring(rim, outer), add_ring(radius, outer)
+    band(lip, edge, TYRE)                                                          # outer side wall
+    disc(add_ring(rim, outer - 0.01), outer - 0.02, RIM, 1)                        # rim face
+    disc(add_ring(radius, inner), inner, TYRE, -1)                                 # inner face
+    v, f = np.array(v, float), np.array(f)
+    if side < 0:
+        v[:, 2] *= -1
+        f = f[:, ::-1]
+    return v, f, np.array(colours)
+
+
+def smooth_parts(v, f, groups, crease_deg=40.0):
+    """Split vertices at creases and material borders. Returns (positions, normals, faces, source face order)."""
+    corners = v[f]
+    area_normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    unit = area_normal / np.maximum(np.linalg.norm(area_normal, axis=1), 1e-12)[:, None]
+    limit = np.cos(np.radians(crease_deg))
+    around = {}
+    for face, triangle in enumerate(f):
+        for corner, vertex in enumerate(triangle):
+            around.setdefault((int(vertex), int(groups[face])), []).append((face, corner))
+    positions, normals = [], []
+    out = np.zeros_like(f)
+    for (vertex, _), uses in around.items():
+        clusters = []
+        for face, corner in uses:
+            for cluster in clusters:
+                mean = cluster[0] / max(np.linalg.norm(cluster[0]), 1e-12)
+                if unit[face] @ mean > limit:
+                    cluster[0] = cluster[0] + area_normal[face]
+                    cluster[1].append((face, corner))
+                    break
+            else:
+                clusters.append([area_normal[face].copy(), [(face, corner)]])
+        for total, members in clusters:
+            for face, corner in members:
+                out[face, corner] = len(positions)
+            positions.append(v[vertex])
+            normals.append(total / max(np.linalg.norm(total), 1e-12))
+    return np.array(positions), np.array(normals), out
+
+
+def glb_node(name, v, f, materials, colours, translation=(0, 0, 0)):
+    """materials: per face name; colours: per face RGB 0..255 (vertex colour)."""
+    primitives = []
+    for material in ("paint", "glass", "trim"):
+        chosen = np.nonzero(materials == material)[0]
+        if not len(chosen):
+            continue
+        faces, face_colours = f[chosen], colours[chosen]
+        palette, group = np.unique(face_colours, axis=0, return_inverse=True)
+        positions, normals, indices = smooth_parts(v, faces, group.reshape(-1))
+        vertex_colour = np.ones((len(positions), 3))
+        vertex_colour[indices.reshape(-1)] = (np.repeat(face_colours, 3, axis=0) / 255) ** 2.2
+        primitives.append({"material": material, "positions": positions, "normals": normals,
+                           "colours": vertex_colour, "indices": indices})
+    return {"name": name, "translation": translation, "primitives": primitives}
+
+
+# ---------------------------------------------------------------- build
+
+def build(half_v, half_f, wheels, spec, options, out_path):
+    """Write the model to out_path and return the check report.
+
+    options: target, limit, wheel_segments, paint [r, g, b]
+    """
+    shapes = spec["shapes"]
+    segments = int(options["wheel_segments"])
+    wheel_parts = {side: wheel_mesh(wheels["radius"], wheels["width"], segments, side) for side in (1, -1)}
+    wheel_faces = 4 * len(wheel_parts[1][1])
+    house_v, house_f = wheelhouse(wheels)
+    budget = options["target"] - wheel_faces - 2 * len(house_f)
+    if budget < 400:
+        raise ValueError("the triangle target leaves too little for the body; raise it or use fewer wheel segments")
+
+    def trace(stage):
+        print(f"build: {stage}: {len(f)} faces, {time.perf_counter() - started:.2f} s", flush=True)
+
+    started = time.perf_counter()
+    print(f"build: options {options}, wheels {wheels}, {len(shapes)} shapes, body budget {budget}", flush=True)
+    v, f = remove_wheels(half_v, half_f, wheels)
+    trace("wheels removed")
+    v, f = coarsen(v, f)
+    trace("coarsened")
+    v, f = snap_seam(v, f)
+    v, f = cut_shapes(v, f, shapes)
+    trace("outlines cut in")
+    labels, untouched = paint_faces(v, f, shapes)
+    trace(f"faces labelled, untouched shapes {untouched}")
+    simplifier = Simplifier(v, f, labels, mirror_plane=True)
+    simplifier.run(budget // 2)
+    v, f, labels = simplifier.indexed()
+    trace("simplified")
+    v = np.array(v, float)
+    v[:, 2] = np.maximum(v[:, 2], 0.0)
+    f, labels = f[~(v[f][:, :, 2] == 0).all(1)], labels[~(v[f][:, :, 2] == 0).all(1)]
+    surface = (v.copy(), f.copy(), labels.copy())  # the painted half, for the checks
+
+    half = np.concatenate((v, house_v))
+    half_faces = np.concatenate((f, house_f + len(v)))
+    half_labels = np.concatenate((labels, np.full(len(house_f), specs.UNDER)))
+    body_v, body_f = mirrored(half, half_faces)
+    body_labels = np.concatenate((half_labels, half_labels))
+
+    materials = np.where(body_labels == specs.PAINT, "paint", np.where(body_labels == specs.GLASS, "glass", "trim"))
+    colours = np.full((len(body_f), 3), 255)
+    for label, colour in TRIM_COLOURS.items():
+        colours[body_labels == label] = colour
+    nodes = [glb_node("body", body_v, body_f, materials, colours)]
+    for name, axle, side in (("wheel_fl", "front_x", -1), ("wheel_fr", "front_x", 1),
+                             ("wheel_rl", "rear_x", -1), ("wheel_rr", "rear_x", 1)):
+        wv, wf, wc = wheel_parts[side]
+        nodes.append(glb_node(name, wv, wf, np.full(len(wf), "trim"), wc,
+                              (wheels[axle], wheels["radius"], side * wheels["z"])))
+    write_glb(out_path, nodes, {"paint": options["paint"], "glass": GLASS_COLOUR},
+              extras={"axes": "x forward, y up, z right, metres"})
+    report = verify(out_path, body_v, body_f, body_labels, surface, shapes, options)
+    report["shapes_without_surface"] = untouched
+    if untouched:
+        report["warnings"].append("Shape(s) " + ", ".join(map(str, untouched)) + " did not touch the visible surface.")
+    return report
+
+
+# ---------------------------------------------------------------- checks
+
+def mirror_mismatches(v, f, labels):
+    """Triangles without a twin of the same label on the other side."""
+    centre = v[f].mean(1)
+    tree = cKDTree(centre)
+    distance, index = tree.query(centre * (1, 1, -1))
+    return int(((distance > 0.0005) | (labels[index] != labels)).sum())
+
+
+def coverage(surface, shapes, pixel=0.005):
+    """Per view: glass outside the outlines (spill) and outline not covered by glass (gap), in percent."""
+    v, f, labels = surface
+    corners = v[f]
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+    result = {}
+    for view in specs.VIEWS:
+        wanted = [s for s in shapes if s["view"] == view and s["kind"] in ("window", "screen")]
+        if not wanted:
+            continue
+        index, _, bounds = view_raster(v, f, view, pixel)
+        rows, columns = np.mgrid[0:index.shape[0], 0:index.shape[1]]
+        points = np.column_stack((bounds[0] + (columns.ravel() + 0.5) * pixel,
+                                  bounds[1] + (rows.ravel() + 0.5) * pixel))
+        target = np.zeros(len(points), bool)
+        for shape in wanted:
+            target |= in_polygon(points, shape["points"])
+        target = target.reshape(index.shape)
+        covered = target.copy()  # outlines drawn over by a higher priority shape are not gaps
+        for shape in (s for s in shapes if s["view"] == view and specs.PRIORITY.index(s["kind"])
+                      > specs.PRIORITY.index(wanted[0]["kind"]) and s["kind"] not in ("window", "screen")):
+            covered &= ~in_polygon(points, shape["points"]).reshape(index.shape)
+        visible = index >= 0
+        facing = visible & ((normal @ FACING[view])[np.where(visible, index, 0)] > 0.3)
+        glass = visible & (labels[np.where(visible, index, 0)] == specs.GLASS) & facing
+        steps = max(1, round(TOLERANCE / pixel))
+        spill = glass & ~ndimage.binary_dilation(target, iterations=steps)
+        gap = ndimage.binary_erosion(covered, iterations=steps) & facing & ~glass
+        area = max(1, int(target.sum()))
+        result[view] = {"spill_percent": round(100 * float(spill.sum()) / area, 2),
+                        "gap_percent": round(100 * float(gap.sum()) / area, 2)}
+    return result
+
+
+def stray_glass(surface, shapes):
+    """Glass triangles that reach further than 8 mm outside every window or screen outline."""
+    v, f, labels = surface
+    glass = np.nonzero(labels == specs.GLASS)[0]
+    if not len(glass):
+        return 0
+    fine = np.zeros(len(glass), bool)
+    for view in specs.VIEWS:
+        wanted = [s["points"] for s in shapes if s["view"] == view and s["kind"] in ("window", "screen")]
+        if not wanted:
+            continue
+        u, vv, _ = project(v[f[glass]], view)
+        points = np.column_stack((u.ravel(), vv.ravel()))
+        near = np.zeros(len(points), bool)
+        for polygon in wanted:
+            near |= in_polygon(points, polygon)
+            for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+                a, b = np.array(a), np.array(b)
+                t = np.clip((points - a) @ (b - a) / max(float((b - a) @ (b - a)), 1e-12), 0, 1)
+                near |= np.linalg.norm(points - a - t[:, None] * (b - a), axis=1) <= TOLERANCE
+        fine |= near.reshape(-1, 3).all(1)
+    return int((~fine).sum())
+
+
+def verify(path, body_v, body_f, body_labels, surface, shapes, options):
+    nodes = read_glb(path)
+    triangles = {name: sum(len(p["indices"]) for p in node["primitives"]) for name, node in nodes.items()}
+    total = sum(triangles.values())
+    report = {
+        "triangles_total": total,
+        "triangles": triangles,
+        "target": options["target"],
+        "limit": options["limit"],
+        "nodes_ok": sorted(nodes) == sorted(NODES),
+        "materials": sorted({p["material"] for n in nodes.values() for p in n["primitives"]}),
+        "mirror_mismatches": mirror_mismatches(body_v, body_f, body_labels),
+        "stray_glass": stray_glass(surface, shapes),
+        "coverage": coverage(surface, shapes),
+        "extents": np.round(body_v.max(0) - body_v.min(0), 3).tolist(),
+        "warnings": [],
+    }
+    failures = []
+    if not report["nodes_ok"]:
+        failures.append("The node names do not match the game layout.")
+    if total > options["limit"]:
+        failures.append(f"{total} triangles is over the limit of {options['limit']}.")
+    if report["mirror_mismatches"]:
+        failures.append(f"{report['mirror_mismatches']} triangles have no mirror twin.")
+    if report["stray_glass"]:
+        failures.append(f"{report['stray_glass']} glass triangles reach outside their outline.")
+    if total > options["target"] * 1.1:
+        report["warnings"].append(f"{total} triangles is well above the target of {options['target']} "
+                                  "(the drawn outlines need their edges).")
+    for view, value in report["coverage"].items():
+        if value["spill_percent"] > 3 or value["gap_percent"] > 3:
+            report["warnings"].append(f"{view}: glass differs from the outline "
+                                      f"(spill {value['spill_percent']} %, gap {value['gap_percent']} %).")
+    report["failures"] = failures
+    report["passed"] = not failures
+    return report
+
+
+def preview_colours(nodes, paint):
+    """Flat face list of a written model for the preview picture: (vertices, faces, RGB per face)."""
+    vertices, faces, colours, offset = [], [], [], 0
+    shades = {"paint": paint, "glass": GLASS_COLOUR, "trim": (70, 72, 76)}
+    for node in nodes.values():
+        for part in node["primitives"]:
+            vertices.append(part["positions"] + np.array(node["translation"]))
+            faces.append(part["indices"].astype(np.int64) + offset)
+            colours.append(np.tile(shades[part["material"]], (len(part["indices"]), 1)))
+            offset += len(part["positions"])
+    return np.concatenate(vertices), np.concatenate(faces), np.concatenate(colours)
+
+
+__all__ = ["build", "verify", "preview_colours", "raster"]
