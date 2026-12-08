@@ -127,6 +127,7 @@ export function outlineEditor(model, onSaved) {
   const chosen = h('div', {});    // about the selected shape
   let problems = [];
   let busy = false;
+  const watchers = new Set(); // told after every change, for the editor on the 3D model
   let canvas = null;
   let target = null; // the crease point the pointer would snap to
   const maps = {};   // view -> { cells, path } once loaded
@@ -299,6 +300,7 @@ export function outlineEditor(model, onSaved) {
     }
     canvas.layer.replaceChildren(...items);
     review();
+    watchers.forEach((tell) => tell());
   }
 
   // ---------------------------------------------------------------- parts found automatically
@@ -366,6 +368,7 @@ export function outlineEditor(model, onSaved) {
     busy = true;
     draft = null;
     status.textContent = 'Finding parts… the drawing is locked until this is done.';
+    watchers.forEach((tell) => tell());
     try {
       if (timer) await save(); else await saving;
       const result = await api(`models/${model.id}/parts/detect`, { method: 'POST', json: { spec } });
@@ -382,6 +385,7 @@ export function outlineEditor(model, onSaved) {
       throw error;
     } finally {
       busy = false;
+      watchers.forEach((tell) => tell());
     }
   }
 
@@ -613,5 +617,49 @@ export function outlineEditor(model, onSaved) {
     // resolves once everything drawn so far is stored
     flush: () => (timer ? save() : saving),
     redraw: draw,
+    // ---- for correcting parts on the 3D model: the same drawing, undo history and saving
+    state: () => ({ shapes: spec.shapes, selected, corner, busy, problems }),
+    watch(tell) {
+      watchers.add(tell);
+      return () => watchers.delete(tell);
+    },
+    describe(index) {
+      const shape = spec.shapes[index];
+      if (!shape) return '';
+      return `${KINDS[shape.kind][2]}, ${shape.view}${shape.source ? ` — ${SOURCES[shape.source]}, ${Math.round(shape.confidence * 100)}% sure` : ' — yours'}`;
+    },
+    select(index, at = -1) {
+      selected = index;
+      corner = at;
+      draw();
+    },
+    begin: () => copy(spec),
+    move(index, points) {
+      const shape = spec.shapes[index];
+      if (!shape) return;
+      own(shape);
+      shape.points = points;
+      draw();
+    },
+    end(before) {
+      remember(before);
+      changed();
+    },
+    insert(index, after, point) {
+      const shape = spec.shapes[index];
+      if (busy || !shape) return;
+      remember();
+      own(shape);
+      shape.points.splice(after + 1, 0, point);
+      selected = index;
+      corner = after + 1;
+      changed();
+    },
+    remove,
+    accept,
+    drop,
+    findParts,
+    undo: () => step(undo, redo),
+    redo: () => step(redo, undo),
   };
 }

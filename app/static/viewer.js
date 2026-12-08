@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createLooks } from './looks.js';
 import { createGameLook } from './gamelook.js';
+import { createParts3d } from './parts3d.js';
 import { PART_COLOURS } from './util.js';
 
 export function createViewer(container) {
@@ -54,7 +55,7 @@ export function createViewer(container) {
 
   // the chosen surface replaces the mesh's own material, which is kept to be put back; not while painting
   function applyLook() {
-    if (painting) return;
+    if (painting || (parts && look === 'parts')) return; // while correcting parts their outlines must show
     eachSurface((node) => {
       // the part tag is a glTF primitive's "extras", which the loader keeps on the geometry
       const wanted = look === 'parts' ? partMaterial(node.geometry.userData.part) : looks.materials[look];
@@ -147,6 +148,14 @@ export function createViewer(container) {
         if (mark.a > 0.5) diffuseColor.rgb = mark.rgb;`);
   };
   let showElements = false;
+  let parts = null; // the editor of parts on a build
+  // only the body carries outlines: a wheel's own coordinates would pick up marks meant for elsewhere
+  const bodyNode = () => model && (model.getObjectByName('body') || model);
+  const isBody = (node) => {
+    const root = bodyNode();
+    for (let at = node; at; at = at.parent) if (at === root) return true;
+    return false;
+  };
 
   // what the build cuts away around the wheels, tinted red (the same rule as cut_wheels in align.py)
   const cut = {
@@ -174,7 +183,9 @@ export function createViewer(container) {
 
   function applyElements() {
     if (!model || !model.userData.flat) return;
-    model.traverse((node) => { if (node.isMesh) node.material = showElements ? decalled : (showCut ? cutting : material); });
+    model.traverse((node) => {
+      if (node.isMesh) node.material = showElements && isBody(node) ? decalled : (showCut ? cutting : material);
+    });
     applyLook();
     applyMode();
   }
@@ -394,8 +405,8 @@ export function createViewer(container) {
     },
     // Shape meshes live in a box of about +-1 around the origin, so they are never re-centred:
     // a growing preview stays in place and the camera is only set when the key changes.
-    // unlit shows the vertex colours exactly (the heat map).
-    async load(url, { key, flat = true, fit = false, unlit = false } = {}) {
+    // unlit shows the vertex colours exactly (the heat map); plain shows a build in one grey, not as in the game.
+    async load(url, { key, flat = true, fit = false, unlit = false, plain = false } = {}) {
       const mine = ++request;
       const gltf = await new GLTFLoader().loadAsync(url);
       if (!alive || mine !== request) return;
@@ -403,7 +414,7 @@ export function createViewer(container) {
       clear();
       model = gltf.scene;
       const info = gltf.asset?.extras;
-      const asGame = !unlit && info?.format === 'game';
+      const asGame = !unlit && !plain && info?.format === 'game';
       if (asGame) gameLook.dress(model, info);
       model.traverse((node) => {
         if (!node.isMesh) return;
@@ -424,6 +435,10 @@ export function createViewer(container) {
       scene.add(model);
       frame(model, key, fit);
       toldGame(asGame);
+      if (parts) {
+        model.updateMatrixWorld(true);
+        parts.refit();
+      }
     },
     // data: { vertices, faces (flat arrays of the half mesh), weights }. brush() -> { mode, radius, strength }.
     // changed(weights) is called after every stroke. Left button paints, right button turns the view.
@@ -463,6 +478,16 @@ export function createViewer(container) {
           painting.changed(painting.weights);
         },
       };
+    },
+    // Editing parts on the shown build: handlers as parts3d.js says, or null to end. Returns the editor.
+    partsEditor(handlers) {
+      if (!handlers) {
+        if (parts) parts.dispose();
+        parts = null;
+      } else if (!parts) {
+        parts = createParts3d({ scene, camera, dom: renderer.domElement, controls, body: bodyNode }, handlers);
+      }
+      return parts;
     },
     // 'shaded', 'edges' or 'wire'
     display(wanted) {
@@ -533,6 +558,8 @@ export function createViewer(container) {
       controls.update();
     },
     dispose() {
+      if (parts) parts.dispose();
+      parts = null;
       stopPainting();
       alive = false;
       observer.disconnect();

@@ -42,6 +42,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
   let viewer = null;
   let shownUrl = '';
   let heat = false;
+  let correcting = false; // moving parts on the low-poly model, in the build step
+  let stopWatching = null;
   let savingSliders = Promise.resolve();
   let savingPaint = Promise.resolve();
 
@@ -67,15 +69,15 @@ export async function modelPage(id, { show, onCleanup, current }) {
     return true;
   }
 
-  async function view3d(url, title, { guides = false, flat = false, unlit = false, elements = false } = {}) {
+  async function view3d(url, title, { guides = false, flat = false, unlit = false, elements = false, plain = false } = {}) {
     viewerTitle.textContent = title;
     if (!(await ensureViewer())) return;
     viewer.guides(guides ? { dims: model.align.dims, wheels: model.wheels } : null);
     viewer.elements(elements ? elementsOf(model.spec) : null, model.info.views);
-    if (url === shownUrl) return;
-    shownUrl = url;
+    if (`${url}${plain}` === shownUrl) return;
+    shownUrl = `${url}${plain}`;
     try {
-      await viewer.load(url, { key: 'model', flat, fit: true, unlit });
+      await viewer.load(url, { key: 'model', flat, fit: true, unlit, plain });
     } catch (error) {
       shownUrl = '';
       toast(`Could not show the mesh: ${error.message}`, true);
@@ -231,12 +233,17 @@ export async function modelPage(id, { show, onCleanup, current }) {
   }
 
   // ------------------------------------------------ outlines
-  function outlinesTab() {
+  function getEditor() {
     editor = editor || outlineEditor(model, (spec) => {
       model.spec = spec;
       drawSteps();
       if (viewer && tab === 'outlines') viewer.elements(elementsOf(spec), model.info.views);
     });
+    return editor;
+  }
+
+  function outlinesTab() {
+    getEditor();
     body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Windows, lamps, bumpers and lines'), editor.root),
       nextButton('detail', 'Next: paint where detail matters →'));
     requestAnimationFrame(editor.redraw);
@@ -459,7 +466,101 @@ export async function modelPage(id, { show, onCleanup, current }) {
           deleteBuild(b, 'Delete')))))));
   }
 
+  // ------------------------------------------------ correcting parts on the low-poly model
+  function stopCorrecting() {
+    if (stopWatching) stopWatching();
+    stopWatching = null;
+    if (viewer) viewer.partsEditor(null);
+  }
+
+  async function showCorrecting(build, panel) {
+    const parts = getEditor();
+    await view3d(`/api/builds/${build.id}/model.glb`, `Parts on build ${build.id}: click one, then drag its points`,
+      { flat: true, elements: true, plain: true });
+    if (!viewer || tab !== 'build' || !correcting) return;
+    const on3d = viewer.partsEditor({
+      select: parts.select, begin: parts.begin, move: parts.move, end: parts.end, insert: parts.insert,
+      remove: parts.remove, undo: parts.undo, redo: parts.redo,
+    });
+
+    const summary = h('div', {});
+    const chosen = h('div', { class: 'row tight' });
+    const list = h('select', {});
+    list.addEventListener('change', () => parts.select(Number(list.value)));
+    let shown = '';
+    let painted = '';
+    const update = () => {
+      const { shapes, selected, corner, busy, problems } = parts.state();
+      on3d.set({ shapes, selected, corner, busy });
+      const now = JSON.stringify(shapes);
+      if (now !== painted) {
+        painted = now;
+        viewer.elements(elementsOf({ shapes }), model.info.views);
+      }
+      const text = JSON.stringify([selected, busy, problems, shapes.map((s2) => [s2.kind, s2.view, s2.source, s2.confidence])]);
+      if (text === shown) return; // not on every move of a point: that would eat clicks
+      shown = text;
+      const open = shapes.map((s2, i) => i).filter((i) => shapes[i].source);
+      const guesses = open.filter((i) => shapes[i].source === 'typical');
+      summary.replaceChildren(
+        h('div', { class: 'row tight' },
+          h('span', {}, busy ? 'Finding parts…' : `${shapes.length} parts, ${open.length} to check (${guesses.length} guessed).`),
+          open.length ? h('button', { class: 'small', onclick: () => parts.accept(open) }, 'Accept all') : null,
+          guesses.length ? h('button', { class: 'small', onclick: () => parts.drop(guesses) }, 'Remove the guesses') : null),
+        ...problems.map((p) => h('div', { class: 'warn' }, p)));
+      list.replaceChildren(h('option', { value: -1 }, 'choose a part…'),
+        ...shapes.map((s2, i) => h('option', { value: i }, `${i + 1}. ${parts.describe(i)}`)));
+      list.value = selected;
+      chosen.replaceChildren(...(shapes[selected] ? [
+        h('b', {}, parts.describe(selected)),
+        shapes[selected].source ? h('button', { class: 'small', onclick: () => parts.accept([selected]) }, 'Looks right') : null,
+        h('button', { class: 'small', onclick: () => parts.remove() }, 'Remove')].filter(Boolean) : []));
+    };
+
+    const snap = h('input', { type: 'checkbox', checked: true });
+    snap.addEventListener('change', () => on3d.snap(snap.checked));
+    const rebuild = h('button', { class: 'primary' }, 'Rebuild with these parts');
+    rebuild.addEventListener('click', action(async () => {
+      rebuild.textContent = 'Building…';
+      try {
+        await parts.flush();
+        await savingSliders;
+        await savingPaint;
+        await api(`models/${id}/build`, { method: 'POST', json: {} });
+        await reload();
+        correcting = false;
+        if (current() && tab === 'build') buildTab(model.builds[0]);
+      } finally { rebuild.textContent = 'Rebuild with these parts'; }
+    }));
+    panel.replaceChildren(
+      h('div', { class: 'row actions' },
+        h('button', { class: 'primary', onclick: action(parts.findParts) }, 'Find parts automatically'),
+        h('button', { onclick: parts.undo }, 'Undo'), h('button', { onclick: parts.redo }, 'Redo')),
+      summary,
+      h('div', { class: 'row' }, h('label', {}, 'Part', list), h('label', {}, snap, 'snap to the corners of the mesh')),
+      chosen,
+      h('ul', { class: 'muted' },
+        h('li', {}, 'Click a part on the car (or choose it above), then drag a white point; drag inside it to move all of it.'),
+        h('li', {}, 'Double-click near an edge to add a point; Delete removes the point or the part; hold Alt to place freely.'),
+        h('li', {}, 'Drag anywhere else to turn the car. Changes are saved by themselves; rebuild to cut them into the model.'),
+        h('li', {}, 'Parts are looked for on the detailed mesh and the photo, which show more than the low-poly one.')),
+      h('div', { class: 'row actions' }, rebuild,
+        h('button', { onclick: action(async () => { await parts.flush(); correcting = false; buildTab(build); }) }, 'Done')));
+    if (stopWatching) stopWatching();
+    stopWatching = parts.watch(update);
+    update();
+  }
+
+  function correctPanel(build) {
+    const panel = h('div', {});
+    const start = h('button', { class: 'primary', onclick: () => { correcting = true; buildTab(build); } }, 'Find and correct parts on this model');
+    if (correcting) showCorrecting(build, panel).catch((error) => toast(error.message, true));
+    else panel.append(h('div', { class: 'row' }, start, help('Shows the windows, lamps and other parts on the low-poly car. Find them automatically, drag their points, then rebuild.')));
+    return h('div', { class: 'panel' }, h('h2', {}, 'Parts'), panel);
+  }
+
   function buildTab(chosen = null) {
+    stopCorrecting();
     drawSteps();
     const build = chosen || model.builds[0] || null;
     const amount = h('input', { type: 'number', value: settings.vary_build, min: 0, max: 0.5, step: 0.05 });
@@ -503,10 +604,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
     map.addEventListener('change', () => { heat = map.checked; showBuild(build); });
 
     button.classList.add('big');
-    body.replaceChildren(...[
+    layout.className = correcting && build ? 'split correcting' : 'split';
+    body.replaceChildren(...(correcting && build ? [correctPanel(build)] : [
       h('div', { class: 'panel row' }, button, vary, h('label', {}, '±', amount), help('Build variation moves the surface settings by up to this share.'),
         model.painted_vertices ? h('span', { class: 'muted' }, `uses ${model.painted_vertices} painted vertices`) : null,
         model.spec.shapes.length ? null : h('span', { class: 'warn' }, 'No outlines drawn: the model will be all paint.')),
+      build ? correctPanel(build) : null,
       colourPanel(),
       sliderPanel(() => buildTab(build)),
       build ? h('div', { class: 'panel' }, h('h2', {}, `Build ${build.id}`),
@@ -526,9 +629,9 @@ export async function modelPage(id, { show, onCleanup, current }) {
         h('div', { class: 'muted' }, 'Writes the model, a preview, a provenance file, index.json and CREDITS.md to the export folder set in Settings.'),
         done) : null,
       model.builds.length > 1 ? compareTable(build) : null,
-    ].filter(Boolean));
-    if (build) showBuild(build);
-    else showPrepared();
+    ].filter(Boolean)));
+    if (!build) showPrepared();
+    else if (!correcting) showBuild(build);
   }
 
   const go = action(async (key) => {
@@ -543,6 +646,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
   }
 
   function render() {
+    stopCorrecting();
+    if (tab !== 'build') correcting = false;
     drawSteps();
     // size and build: controls beside the 3D view; outlines and brush need the whole width
     layout.className = tab === 'size' || tab === 'build' ? 'split' : `stacked ${tab}`;
