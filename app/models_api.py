@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 
 from . import APP_ID, VERSION, config, exporter, logs
 from .jobs import git_state
+from .lowpoly.build import underside
 from .lowpoly import align as shapes3d, detect as part_finder, error, match as matching, params as build_params, partseg, spec as specs
 from .lowpoly.glb import read_glb
 from .lowpoly.run import TaskError, run_task
@@ -353,6 +354,9 @@ def register(app, db, store, data, state, need, scorer):
         corners = np.concatenate([p["positions"][p["indices"]].reshape(-1, 3) for p in body["primitives"]]).astype(np.float64)
         faces = np.arange(len(corners)).reshape(-1, 3)
         mm = error.at_vertices(v, corners, faces, model["wheels"])
+        if build_values(model)["flat_underside"]:  # flattened on purpose: not an error to paint
+            with np.load(folder_of(model_id) / "half.npz") as half:
+                mm[underside(v, half["f"])[0]] = -1
         used = mm[mm >= 0]
         scale = error.nice_scale(float(np.percentile(used, 98))) if len(used) else 5
         logs.event(f"model-{model_id}", "error map of build %s: %s vertices, mean %.1f mm, scale %s mm, %.1f s",

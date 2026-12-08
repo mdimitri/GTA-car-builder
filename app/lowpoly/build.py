@@ -42,6 +42,48 @@ def remove_wheels(v, f, wheels):
     return cut_wheels(v, f, wheels)
 
 
+UNDER_SIDE = 0.75      # the floor lies within this share of the half width ...
+UNDER_ENDS = 0.08      # ... and this share of the length in from either end, so sills and bumpers keep their shape
+UNDER_COST = 0.02      # the simplifier's cost there: its triangles go first
+
+
+def underside(v, f):
+    """(which vertices belong to the underside, the height of the floor). Nobody sees under a car in the game.
+
+    v, f: a half body (z >= 0, y up). The floor is the typical height of what faces down in the middle.
+    """
+    low, high = v.min(0), v.max(0)
+    height, length = high[1] - low[1], high[0] - low[0]
+    corners = v[f]
+    cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    area = np.linalg.norm(cross, axis=1)
+    centre = corners.mean(1)
+    middle = ((v[:, 2] < UNDER_SIDE * high[2]) & (v[:, 0] > low[0] + UNDER_ENDS * length)
+              & (v[:, 0] < high[0] - UNDER_ENDS * length))
+    down = (cross[:, 1] < -0.6 * area) & (centre[:, 1] < low[1] + 0.45 * height) & middle[f].all(1)
+    if not down.any() or area[down].sum() <= 0:
+        return np.zeros(len(v), bool), None
+    order = np.argsort(centre[down, 1])
+    share = np.cumsum(area[down][order])
+    floor = float(centre[down, 1][order][np.searchsorted(share, 0.5 * share[-1])])
+    normal = np.zeros((len(v), 3))
+    for k in range(3):
+        np.add.at(normal, f[:, k], cross)
+    facing_down = normal[:, 1] < -0.5 * np.linalg.norm(normal, axis=1)
+    found = middle & ((v[:, 1] <= floor + 0.04 * height) | (facing_down & (v[:, 1] <= floor + 0.12 * height)))
+    return found, floor
+
+
+def flatten_underside(v, f):
+    """The half body with everything under it pressed onto one flat floor; only heights change."""
+    found, floor = underside(v, f)
+    if floor is None:
+        return v, 0
+    out = np.array(v, np.float64)
+    out[found, 1] = floor
+    return out, int(found.sum())
+
+
 def coarsen(v, f, target=COARSE_FACES):
     """Fast first reduction (MeshLab), so the careful pass has thousands of faces, not hundreds of thousands."""
     if len(f) <= target:
@@ -358,6 +400,9 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     print(f"build: options {options}, wheels {wheels}, {len(shapes)} shapes, body budget {budget}", flush=True)
     say("Low-poly: removing the generated wheels", 0.02)
     v, f = remove_wheels(half_v, half_f, wheels)
+    if p["flat_underside"]:
+        v, flattened = flatten_underside(v, f)
+        print(f"build: underside flattened, {flattened} vertices", flush=True)
     reference = (v, f)
     trace("wheels removed")
     say(f"Low-poly: first reduction {len(f):,} -> {int(p['coarse_faces']):,} faces", 0.05)
@@ -395,6 +440,12 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
         multiplier = vertex_weights(v, half_v, weights, p["detail_factor"])
         painted = int((multiplier != 1).sum())
         trace(f"painted detail weights: {painted} vertices, multipliers {multiplier.min():.3f} to {multiplier.max():.3f}")
+
+    if p["flat_underside"]:
+        floor_vertices, floor = underside(v, f)
+        if floor is not None:
+            multiplier = np.ones(len(v)) if multiplier is None else multiplier
+            multiplier = np.where(floor_vertices & (np.abs(v[:, 1] - floor) < 0.02), multiplier * UNDER_COST, multiplier)
 
     before = len(f)
     goal = budget // 2

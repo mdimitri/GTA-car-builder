@@ -298,7 +298,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
       errorLegend.replaceChildren(...(showError.checked && errors ? [
         h('div', { class: 'legend-bar', style: `background:${HEAT}` }),
         h('div', { class: 'legend-ticks' }, [0, 0.25, 0.5, 0.75, 1].map((t) => h('span', {}, `${+(t * errors.scale_mm).toFixed(1)}${t === 1 ? '+ mm' : ' mm'}`))),
-        h('div', { class: 'muted' }, `How far build ${errors.build} is from the detailed mesh. Grey is cut away for the wheels. Purple: painted "more detail"; white: "less".`),
+        h('div', { class: 'muted' }, `How far build ${errors.build} is from the detailed mesh. Grey is cut away for the wheels or flattened under the car. Purple: painted "more detail"; white: "less".`),
       ] : []));
     };
     const refreshError = action(async () => {

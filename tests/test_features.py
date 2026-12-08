@@ -49,6 +49,24 @@ def car_on_plate(plate=None):
     return np.concatenate(v), np.concatenate(f)
 
 
+class UndersideTests(unittest.TestCase):
+    def test_the_floor_is_pressed_flat_and_the_rest_stays(self):
+        from app.lowpoly.build import flatten_underside
+
+        v, f = box((4.0, 1.0, 1.8), 5, (0, 0.8, 0))
+        keep = v[f].mean(1)[:, 2] >= 0
+        used, faces = np.unique(f[keep], return_inverse=True)
+        v, f = v[used], faces.reshape(-1, 3)
+        floor = np.isclose(v[:, 1], 0.3) & (np.abs(v[:, 0]) < 1.5) & (v[:, 2] < 0.6)
+        bumpy = v.copy()
+        bumpy[floor, 1] += np.random.default_rng(1).uniform(-0.03, 0.03, int(floor.sum()))
+        out, count = flatten_underside(bumpy, f)
+        self.assertGreater(count, 0)
+        self.assertLess(np.ptp(out[floor, 1]), 1e-9)
+        np.testing.assert_array_equal(out[:, [0, 2]], bumpy[:, [0, 2]])
+        np.testing.assert_array_equal(out[bumpy[:, 1] > 0.6], bumpy[bumpy[:, 1] > 0.6])
+
+
 class PlateTests(unittest.TestCase):
     def test_a_plate_under_the_car_is_removed(self):
         _, bare = car_on_plate()

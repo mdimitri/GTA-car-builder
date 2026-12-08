@@ -112,7 +112,7 @@ class UnitTests(unittest.TestCase):
                                          "sources": {"openverse": False}, "contact": "a\nb"})
         self.assertEqual(set(errors), {"port", "octree", "vram_cap", "contact"})
         self.assertEqual((clean["steps"], clean["octree"], clean["sources"]),
-                         (40, 384, {"commons": True, "openverse": False}))
+                         (40, 256, {"commons": True, "openverse": False}))
 
     def test_free_licences_only(self):
         for good in ("CC0", "cc0", "Public domain", "pd", "CC BY 4.0", "CC BY-SA 3.0", "cc-by-sa-2.5-mk", "CC BY 2.0"):
@@ -511,7 +511,7 @@ class JobTests(AppCase):
         self.assertEqual(job["state"], "succeeded", job["log_tail"])
         manifest = self.client.get(f"/api/jobs/{job_id}/manifest.json").json()
         self.assertEqual(manifest["parameters"], {"seed": 7, "steps": 5, "octree": 256, "guidance": 5.0,
-                                                  "decoder": "standard", "vram_cap": 0.95})
+                                                  "decoder": "flashvdm", "vram_cap": 0.95})
         for key in ("photo", "cutout"):
             self.assertEqual(len(manifest["inputs"][key]["sha256"]), 64)
         self.assertEqual(manifest["metrics"]["triangles"], 3072)

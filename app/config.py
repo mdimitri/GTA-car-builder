@@ -17,10 +17,10 @@ DEFAULTS = {
     "port": 8765,
     "data_folder": "data",
     "steps": 50,
-    "octree": 384,
+    "octree": 256,
     "seed": 1234,
     "guidance": 5.0,
-    "decoder": "standard",
+    "decoder": "flashvdm",
     # "Vary": how far steps and guidance may move; "Build variation": share by which build settings move
     "vary_steps": 8,
     "vary_guidance": 1.0,

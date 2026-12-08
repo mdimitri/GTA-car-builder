@@ -50,6 +50,8 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      sides are painted together. **Rebuild low-poly model** is right there, so painting, rebuilding and checking repeat
      without leaving. **Surface: error heat map** under the 3D view colours the mesh by how far the newest build strays
      from the detailed one, and **Paint where the error is high** paints the worst places, to be corrected by hand.
+     With **Flat underside** (on by default, in the build settings) everything under the car is pressed flat and gets
+     as few triangles as possible.
    - **Build and export**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
      pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, limits on the longest triangle edge and sharpest corner (off at 0), shading,
      denoising (10 % by default) and panel flattening (off by default) each also takes an exact number, and all are saved per model. **Build variation** builds
