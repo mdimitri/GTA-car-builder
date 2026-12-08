@@ -6,7 +6,7 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from . import error, params, smooth, spec as specs
-from .align import SEAM, compact, mirrored, split_edges
+from .align import SEAM, axles, compact, complete, cut_wheels, mirrored, split_edges
 from .progress import say
 from .glb import read_glb, write_glb
 from .render import project, raster, view_raster
@@ -30,13 +30,7 @@ TOLERANCE = 0.008
 
 def remove_wheels(v, f, wheels):
     """Drop the generated wheels: the game gets separate, clean ones."""
-    centre = v[f].mean(1)
-    gone = np.zeros(len(f), bool)
-    radius = wheels["radius"] * 1.12
-    for axle in (wheels["front_x"], wheels["rear_x"]):
-        gone |= (((centre[:, 0] - axle) ** 2 + (centre[:, 1] - wheels["radius"]) ** 2 < radius ** 2)
-                 & (centre[:, 2] > wheels["z"] - wheels["width"] / 2 - 0.03))
-    return compact(v, f[~gone])
+    return cut_wheels(v, f, wheels)
 
 
 def coarsen(v, f, target=COARSE_FACES):
@@ -133,14 +127,15 @@ def paint_faces(v, f, shapes):
 def wheelhouse(wheels, segments=8):
     """Dark half discs behind the wheels so one cannot see into the body."""
     v, f = [], []
-    z = max(0.01, wheels["z"] - wheels["width"] / 2 - 0.02)
-    radius = wheels["radius"] * 1.14
-    for axle in (wheels["front_x"], wheels["rear_x"]):
+    wheels = complete(wheels)
+    z = max(0.01, wheels["z"] - wheels["width"] / 2 - wheels["cut_depth"] + 0.01)
+    for axle, height, size in axles(wheels):
+        radius = size * (wheels["cut_scale"] + 0.02)
         start = len(v)
-        v.append((axle, wheels["radius"], z))
+        v.append((axle, height, z))
         for i in range(segments + 1):
             angle = np.pi * i / segments
-            v.append((axle + radius * np.cos(angle), wheels["radius"] + radius * np.sin(angle), z))
+            v.append((axle + radius * np.cos(angle), height + radius * np.sin(angle), z))
         f += [(start, start + 1 + i, start + 2 + i) for i in range(segments)]
     return np.array(v, float), np.array(f)
 
@@ -261,8 +256,11 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     p = {**params.defaults(), **{k: v for k, v in options.items() if k in params.BY_NAME}}
     shapes = spec["shapes"]
     segments = int(p["wheel_segments"])
-    wheel_parts = {side: wheel_mesh(wheels["radius"], wheels["width"], segments, side) for side in (1, -1)}
-    wheel_faces = 4 * len(wheel_parts[1][1])
+    wheels = complete(wheels)
+    front, rear = axles(wheels)
+    wheel_parts = {(end, side): wheel_mesh(axle[2], wheels["width"], segments, side)
+                   for end, axle in (("front", front), ("rear", rear)) for side in (1, -1)}
+    wheel_faces = sum(len(part[1]) for part in wheel_parts.values())
     house_v, house_f = wheelhouse(wheels)
     budget = p["target"] - wheel_faces - 2 * len(house_f)
     if budget < 400:
@@ -351,11 +349,12 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     for label, colour in trim_colours.items():
         colours[body_labels == label] = colour
     nodes = [glb_node("body", body_v, body_f, materials, colours, crease_deg=p["crease_deg"])]
-    for name, axle, side in (("wheel_fl", "front_x", -1), ("wheel_fr", "front_x", 1),
-                             ("wheel_rl", "rear_x", -1), ("wheel_rr", "rear_x", 1)):
-        wv, wf, wc = wheel_parts[side]
+    for name, end, side in (("wheel_fl", "front", -1), ("wheel_fr", "front", 1),
+                            ("wheel_rl", "rear", -1), ("wheel_rr", "rear", 1)):
+        wv, wf, wc = wheel_parts[end, side]
+        x, y, _ = front if end == "front" else rear
         nodes.append(glb_node(name, wv, wf, np.full(len(wf), "trim"), wc,
-                              (wheels[axle], wheels["radius"], side * wheels["z"]), crease_deg=p["crease_deg"]))
+                              (x, y, side * wheels["z"]), crease_deg=p["crease_deg"]))
     write_glb(out_path, nodes, {"paint": options["paint"], "glass": GLASS_COLOUR},
               extras={"axes": "x forward, y up, z right, metres"})
     say("Low-poly: running the checks", 0.8)
@@ -363,6 +362,10 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     report["shapes_without_surface"] = untouched
     if untouched:
         report["warnings"].append("Shape(s) " + ", ".join(map(str, untouched)) + " did not touch the visible surface.")
+    for end, (_, height, size) in (("front", front), ("rear", rear)):
+        if abs(height - size) > 0.04:
+            report["warnings"].append(f"The {end} wheels {'sink into' if height < size else 'float above'} the ground "
+                                      f"by {abs(height - size) * 100:.0f} cm (hub height against radius).")
     report["panels"] = len(panels)
     report["painted_vertices"] = painted
     if held_back:

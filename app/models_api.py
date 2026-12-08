@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 
 from . import APP_ID, VERSION, config, exporter, logs
 from .jobs import git_state
-from .lowpoly import params as build_params, spec as specs
+from .lowpoly import align as shapes3d, params as build_params, spec as specs
 from .lowpoly.run import TaskError, run_task
 from .variation import vary_build
 
@@ -63,12 +63,15 @@ def check_align(body, base):
 
 
 def check_wheels(body, current):
-    wheels = dict(current)
+    wheels = shapes3d.complete(current)
     for name, low, high in (("front_x", -10, 10), ("rear_x", -10, 10), ("radius", 0.1, 1.2),
-                            ("width", 0.05, 0.8), ("z", 0.1, 3)):
+                            ("rear_radius", 0.1, 1.2), ("front_y", 0.05, 1.5), ("rear_y", 0.05, 1.5),
+                            ("width", 0.05, 0.8), ("z", 0.1, 3), ("cut_scale", 1.0, 1.8), ("cut_depth", 0.0, 0.6),
+                            ("cut_below", 0, 1)):
         if name in body:
             wheels[name] = round(number(body[name], name, low, high), 4)
-    if wheels["front_x"] - wheels["rear_x"] < 2 * wheels["radius"]:
+    wheels["cut_below"] = int(wheels["cut_below"] > 0.5)
+    if wheels["front_x"] - wheels["rear_x"] < wheels["radius"] + wheels["rear_radius"]:
         raise HTTPException(422, "the front axle must be ahead of the rear axle by more than a wheel")
     return wheels
 
@@ -182,6 +185,8 @@ def register(app, db, store, data, state, need, scorer):
         model = need("model", model_id)
         spec = latest_spec(model_id)
         model["vehicle_name"] = db.get("vehicle", model["vehicle_id"])["name"]
+        if model["wheels"]:
+            model["wheels"] = shapes3d.complete(model["wheels"])
         model["spec"] = spec["data"]
         model["spec_id"] = spec["id"]
         model["spec_warnings"] = specs.warnings(spec["data"])
@@ -242,6 +247,21 @@ def register(app, db, store, data, state, need, scorer):
         model = need("model", model_id)
         wheels = check_wheels(body, model["wheels"])
         logs.event(f"model-{model_id}", "wheels %s -> %s", model["wheels"], wheels)
+        db.update("model", model_id, wheels=wheels)
+        return model_view(model_id)
+
+    @app.post("/api/models/{model_id}/wheels/fit")
+    @exclusive
+    def fit_wheels(model_id: int):
+        """Find the tyres in the prepared mesh again; the cut settings stay as they are."""
+        model = need("model", model_id)
+        with np.load(folder_of(model_id) / "half.npz") as half:
+            v, f = half["v"], half["f"]
+        dims = model["align"]["dims"]
+        guess = shapes3d.fit_wheels(v, dims["wheel_radius"], dims["wheel_width"])
+        kept = {k: model["wheels"][k] for k in ("width", "cut_scale", "cut_depth", "cut_below") if k in model["wheels"]}
+        wheels = shapes3d.complete({**shapes3d.find_wheels(v, f, guess), **kept})
+        logs.event(f"model-{model_id}", "wheels found again %s -> %s", model["wheels"], wheels)
         db.update("model", model_id, wheels=wheels)
         return model_view(model_id)
 

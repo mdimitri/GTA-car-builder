@@ -172,6 +172,29 @@ class MeasureTests(unittest.TestCase):
             self.assertEqual(scorer.refresh_poor(), [1])
         later.assert_called_once_with(1)
 
+    def test_tyres_are_found_and_cut_off_where_they_are_set(self):
+        # half a car: a tread ring per axle (outward normals) and a flat floor plate above them
+        rings = []
+        for x, radius in ((1.2, 0.35), (-1.1, 0.30)):
+            ring = trimesh.creation.cylinder(radius=radius, height=0.2, sections=64)
+            ring.apply_translation((x, radius, 0.7))
+            rings.append(ring)
+        plate = trimesh.creation.box(extents=(4.0, 0.05, 0.1))
+        plate.apply_translation((0, 0.9, 0.2))
+        mesh = trimesh.util.concatenate(rings + [plate])
+        v, f = np.asarray(mesh.vertices), np.asarray(mesh.faces)
+        guess = {"front_x": 1.1, "rear_x": -1.2, "radius": 0.31, "width": 0.2, "z": 0.7}
+        found = align.complete(align.find_wheels(v, f, guess))
+        np.testing.assert_allclose((found["front_x"], found["front_y"], found["radius"]), (1.2, 0.35, 0.35), atol=0.025)
+        np.testing.assert_allclose((found["rear_x"], found["rear_y"], found["rear_radius"]), (-1.1, 0.30, 0.30),
+                                   atol=0.025)
+        left_v, left_f = align.cut_wheels(v, f, found)
+        self.assertTrue((left_v[left_f].mean(1)[:, 1] > 0.85).all())            # only the plate is left
+        raised = {**found, "front_y": 1.2, "rear_y": 1.2}                       # cut set too high: tyres stay
+        self.assertGreater(len(align.cut_wheels(v, f, raised)[1]), len(plate.faces))
+        old = {"front_x": 1.2, "rear_x": -1.1, "radius": 0.3, "width": 0.2, "z": 0.7}
+        self.assertEqual((align.complete(old)["rear_y"], align.complete(old)["cut_scale"]), (0.3, align.CUT_SCALE))
+
     def test_mesh_can_be_turned_a_quarter(self):
         v = np.array(((0.0, 0.0, 2.0), (-1.0, 0.0, 0.0)))   # nose along +z, one point on the car's right
         np.testing.assert_allclose(align.to_game(v), ((2, 0, 0), (0, 0, 1)))

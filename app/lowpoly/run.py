@@ -194,7 +194,8 @@ def prepare(folder, request):
     half_v = half_v.copy()
     half_v[half_v[:, 2] <= align.SEAM, 2] = 0.0
     np.savez_compressed(folder / "half.npz", v=half_v, f=half_f)
-    wheels = align.fit_wheels(half_v, dims["wheel_radius"], dims["wheel_width"])
+    wheels = align.complete(align.find_wheels(
+        half_v, half_f, align.fit_wheels(half_v, dims["wheel_radius"], dims["wheel_width"])))
     t = step(f"half mesh {len(half_f)} faces; wheel fit {wheels}", t)
 
     full_v, full_f = align.mirrored(half_v, half_f)

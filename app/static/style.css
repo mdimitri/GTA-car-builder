@@ -170,3 +170,5 @@ details.group .form { margin-top: 8px; }
 .align-control .slider input[type=range] { flex: 1; width: 40px; min-width: 0; }
 .align-control .slider input.exact { width: 76px; flex: none; }
 .align-control .slider .unit { width: 10px; flex: none; }
+.stage .cut-line { fill: none; stroke: #d1242f; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; pointer-events: none; }
+.stage .handle.grip { cursor: nwse-resize; }

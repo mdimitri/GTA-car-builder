@@ -198,3 +198,98 @@ def fit_wheels(v, radius, wheel_width):
     outer = float(np.percentile(contact[:, 2], 95)) if len(contact) > 20 else float(0.9 * v[:, 2].max())
     return {**found, "radius": float(radius), "width": float(wheel_width),
             "z": round(max(wheel_width / 2, outer - wheel_width / 2), 4)}
+
+
+CUT_SCALE = 1.12   # opening in the body, as a multiple of the wheel radius
+CUT_DEPTH = 0.18   # how far the cut reaches inward past the inner side of the tyre, metres
+
+
+def axles(wheels):
+    """((x, hub height, radius) of the front and of the rear wheels). Heights default to the radius."""
+    front = wheels["radius"]
+    rear = wheels.get("rear_radius") or front
+    return ((wheels["front_x"], wheels.get("front_y") or front, front),
+            (wheels["rear_x"], wheels.get("rear_y") or rear, rear))
+
+
+def complete(wheels):
+    """The wheels with every adjustable value present (older models lack the newer ones)."""
+    (_, front_y, front), (_, rear_y, rear) = axles(wheels)
+    return {"cut_scale": CUT_SCALE, "cut_depth": CUT_DEPTH, "cut_below": 0, **wheels,
+            "front_y": front_y, "rear_y": rear_y, "radius": front, "rear_radius": rear}
+
+
+def cut_wheels(v, f, wheels):
+    """Remove the generated wheels from a half mesh, with a clean edge along each opening.
+
+    Around each hub everything within cut_scale radii goes (with cut_below also everything straight under it),
+    from the outside inward to cut_depth past the inner side of the tyre.
+    """
+    w = complete(wheels)
+    inner = w["z"] - w["width"] / 2 - w["cut_depth"]
+    v, f = np.asarray(v, np.float64), np.asarray(f, np.int64)
+    for x, y, radius in axles(w):
+        reach = radius * w["cut_scale"]
+
+        def outside(points, x=x, y=y, reach=reach):
+            dx, dy = points[:, 0] - x, points[:, 1] - y
+            if w["cut_below"]:
+                dy = np.maximum(dy, 0.0)
+            return np.hypot(dx, dy) - reach
+
+        v, f, _ = split_edges(v, f, outside(v), where=lambda points: points[:, 2] > inner)
+        centre = v[f].mean(1)
+        f = f[~((outside(centre) < 0) & (centre[:, 2] > inner))]
+    return compact(v, f)
+
+
+def find_wheels(v, f, guess):
+    """Find each tyre's tread: position, hub height and radius.
+
+    v, f: the prepared half mesh (z >= 0). guess: fit_wheels' result; it gives the neighbourhood searched.
+    Every face near a wheel whose surface turns sideways-out in the side view votes for the hub it would belong to
+    at each radius; the wheel is where the votes come from the most directions. The wheel arch cannot win: its
+    surface faces the hub, the tread faces away from it.
+    Returns the guess with front_x, rear_x, radius, rear_radius, front_y and rear_y replaced where found.
+    """
+    corners = v[f]
+    centre = corners.mean(1)
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+    flat = np.linalg.norm(normal[:, :2], axis=1)
+    tread = (flat > 0.8) & (centre[:, 2] > guess["z"] - guess["width"] / 2 - 0.05) & (centre[:, 1] < 0.9)
+    cell, sectors = 0.01, 32
+    out = dict(guess)
+    for end, radius_key in (("front", "radius"), ("rear", "rear_radius")):
+        start = guess[f"{end}_x"]
+        near = tread & (np.abs(centre[:, 0] - start) < 0.75)
+        if near.sum() < 50:
+            continue
+        points, way = centre[near, :2], normal[near, :2] / flat[near, None]
+        sector = ((np.arctan2(way[:, 1], way[:, 0]) / (2 * np.pi) + 0.5) * sectors).astype(int) % sectors
+        ground = float(np.percentile(points[:, 1], 0.5))
+        low_x, columns, rows = start - 0.35, 71, 60
+        best = None
+        for radius in np.arange(0.22, 0.4601, 0.005):
+            hubs = points - radius * way
+            i = np.round((hubs[:, 0] - low_x) / cell).astype(int)
+            j = np.round(hubs[:, 1] / cell).astype(int)
+            seen = np.zeros((columns + 2, rows + 2, sectors), bool)
+            ok = (i >= 0) & (i < columns) & (j >= 0) & (j < rows)
+            for di in range(3):  # a vote also counts for the neighbouring cells
+                for dj in range(3):
+                    seen[i[ok] + di, j[ok] + dj, sector[ok]] = True
+            cover = seen[1:-1, 1:-1].sum(2).astype(float) / sectors
+            x = low_x + cell * np.arange(columns)[:, None]
+            y = cell * np.arange(rows)[None, :]
+            # the tyre stands on the ground and its hub is about one radius up
+            cover -= 2.5 * np.abs(y - radius - ground) + 0.15 * np.abs(x - start)
+            k = np.unravel_index(np.argmax(cover), cover.shape)
+            value = float(cover[k]) + 0.15 * radius  # of two equal fits the larger wheel
+            if best is None or value > best[0]:
+                best = (value, float(low_x + cell * k[0]), float(cell * k[1]), float(radius))
+        value, x, y, radius = best
+        if value > 0.35:
+            out[f"{end}_x"], out[f"{end}_y"], out[radius_key] = round(x, 3), round(y, 3), round(radius, 3)
+            print(f"wheel fit {end}: support {value:.2f}, x {x:.3f}, hub height {y:.3f}, radius {radius:.3f}")
+    return out

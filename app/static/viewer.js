@@ -82,9 +82,33 @@ export function createViewer(container) {
   };
   let showElements = false;
 
+  // what the build cuts away around the wheels, tinted red (the same rule as cut_wheels in align.py)
+  const cut = {
+    front: { value: new THREE.Vector3() }, rear: { value: new THREE.Vector3() },
+    inner: { value: 0 }, below: { value: 0 },
+  };
+  const cutting = material.clone();
+  cutting.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { cutFront: cut.front, cutRear: cut.rear, cutInner: cut.inner, cutBelow: cut.below });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vAt;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vAt; uniform vec3 cutFront, cutRear; uniform float cutInner, cutBelow;
+        bool inCut(vec3 axle) {
+          vec2 d = vAt.xy - axle.xy;
+          if (cutBelow > 0.5) d.y = max(d.y, 0.0);
+          return length(d) < axle.z;
+        }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        if (abs(vAt.z) > cutInner && (inCut(cutFront) || inCut(cutRear))) diffuseColor.rgb = vec3(0.75, 0.05, 0.04);`);
+  };
+  let showCut = false;
+
   function applyElements() {
     if (!model || !model.userData.flat) return;
-    model.traverse((node) => { if (node.isMesh) node.material = showElements ? decalled : material; });
+    model.traverse((node) => { if (node.isMesh) node.material = showElements ? decalled : (showCut ? cutting : material); });
     applyMode();
   }
 
@@ -96,7 +120,7 @@ export function createViewer(container) {
       node.geometry.dispose();
       const lines = node.getObjectByName('edges');
       if (lines) lines.geometry.dispose();
-      if (node.material !== material && node.material !== decalled) node.material.dispose();
+      if (![material, decalled, cutting].includes(node.material)) node.material.dispose();
     });
     model = null;
   }
@@ -259,19 +283,28 @@ export function createViewer(container) {
     // The size box, wheel outlines and axes of a game model (x forward, y up, z right). null removes them.
     guides(data) {
       clearGuides();
+      showCut = Boolean(data);
+      if (data) {
+        const w = data.wheels;
+        cut.front.value.set(w.front_x, w.front_y, w.radius * w.cut_scale);
+        cut.rear.value.set(w.rear_x, w.rear_y, w.rear_radius * w.cut_scale);
+        cut.inner.value = w.z - w.width / 2 - w.cut_depth;
+        cut.below.value = w.cut_below;
+      }
+      applyElements();
       if (!data) return;
       const { length, width, height } = data.dims;
       guideGroup = new THREE.Group();
       guideGroup.add(new THREE.Box3Helper(new THREE.Box3(
         new THREE.Vector3(-length / 2, 0, -width / 2), new THREE.Vector3(length / 2, height, width / 2)), 0x1f6feb));
       const w = data.wheels;
-      for (const x of [w.front_x, w.rear_x]) {
+      for (const [x, y, radius] of [[w.front_x, w.front_y, w.radius], [w.rear_x, w.rear_y, w.rear_radius]]) {
         for (const z of [-w.z, w.z]) {
-          const cylinder = new THREE.CylinderGeometry(w.radius, w.radius, w.width, 20);
+          const cylinder = new THREE.CylinderGeometry(radius, radius, w.width, 20);
           cylinder.rotateX(Math.PI / 2);
           const lines = new THREE.LineSegments(new THREE.EdgesGeometry(cylinder, 15), new THREE.LineBasicMaterial({ color: 0xd1242f, depthTest: false }));
           cylinder.dispose();
-          lines.position.set(x, w.radius, z);
+          lines.position.set(x, y, z);
           guideGroup.add(lines);
         }
       }
@@ -401,6 +434,7 @@ export function createViewer(container) {
       controls.dispose();
       material.dispose();
       decalled.dispose();
+      cutting.dispose();
       edgeMaterial.dispose();
       sheets.forEach((sheet) => sheet.texture.dispose());
       cursorGeometry.dispose();

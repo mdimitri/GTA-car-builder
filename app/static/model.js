@@ -11,12 +11,23 @@ const DIM_TIPS = {
 };
 const TURNS = [[0, 'as it is'], [90, 'turn 90° (the side view shows the nose or tail)'], [180, 'turn 180° (the nose points left)'],
   [270, 'turn 270° (the other quarter turn)']];
-const WHEELS = [['front_x', 'Front axle (m ahead of centre)'], ['rear_x', 'Rear axle (negative = behind)'],
-  ['z', 'Wheel centre from the middle (m)'], ['radius', 'Radius (m)'], ['width', 'Width (m)']];
+// the wheel values in the order and groups they are shown
+const WHEEL_GROUPS = [
+  ['Front wheels', [['front_x', 'Position (m ahead of centre)'], ['front_y', 'Hub height (m)'], ['radius', 'Radius (m)']]],
+  ['Rear wheels', [['rear_x', 'Position (negative = behind)'], ['rear_y', 'Hub height (m)'], ['rear_radius', 'Radius (m)']]],
+  ['Both', [['z', 'Wheel centre from the middle (m)'], ['width', 'Tyre width (m)']]],
+  ['What gets cut off the body', [['cut_scale', 'Opening size (x radius)'], ['cut_depth', 'Cut depth inward (m)']]],
+];
+const WHEELS = WHEEL_GROUPS.flatMap(([, items]) => items);
 const WHEEL_TIPS = {
-  front_x: 'Dragging the right circle changes this.', rear_x: 'Dragging the left circle changes this.',
-  z: 'Sideways distance from the car\'s centre line to the middle of a tyre. Increase it if the wheels sit too deep in the body.',
-  radius: 'Half the diameter of the tyre; the circles show it.', width: 'Width of the tyre.',
+  front_x: 'Dragging the front circle sideways changes this.', rear_x: 'Dragging the rear circle sideways changes this.',
+  front_y: 'Height of the wheel centre above the ground. Drag the circle up or down. Normally equal to the radius.',
+  rear_y: 'Height of the wheel centre above the ground. Drag the circle up or down. Normally equal to the radius.',
+  radius: 'Half the diameter of the tyre. Drag the square on the circle.', rear_radius: 'Half the diameter of the tyre. Drag the square on the circle.',
+  z: "Sideways distance from the car's centre line to the middle of a tyre. Increase it if the wheels sit too deep in the body.",
+  width: 'Width of the tyre.',
+  cut_scale: 'Size of the opening cut into the body, as a multiple of the radius. Raise it if bits of the old tyre remain; lower it if the cut eats into the wing.',
+  cut_depth: 'How far past the inner side of the tyre the cut reaches. Raise it if old wheel parts remain inside.',
 };
 // the colour stops of the heat map, as in app/lowpoly/error.py
 const HEAT = 'linear-gradient(to right, rgb(44,82,190), rgb(30,170,200), rgb(80,190,80), rgb(240,210,50), rgb(210,40,40))';
@@ -112,18 +123,37 @@ export async function modelPage(id, { show, onCleanup, current }) {
 
     const inputs = Object.fromEntries(WHEELS.map(([key]) => [key, h('input', { type: 'number', step: 0.01, value: model.wheels[key] })]));
     const canvas = stage(id, 'side', model.info.views.side, model.stamp);
+    const below = h('input', { type: 'checkbox' });
+    const find = h('button', { onclick: action(async () => {
+      model = { ...(await api(`models/${id}/wheels/fit`, { method: 'POST', json: {} })), stamp: model.stamp };
+      drawWheels();
+    }) }, 'Find wheels automatically');
+
+    // what is cut away around one hub, drawn dashed (round, or straight down below the hub)
+    const cutPath = (x, y, reach, below) => (below
+      ? `M${x - reach} 0L${x - reach} ${-y}A${reach} ${reach} 0 0 1 ${x + reach} ${-y}L${x + reach} 0`
+      : `M${x - reach} ${-y}A${reach} ${reach} 0 1 1 ${x + reach} ${-y}A${reach} ${reach} 0 1 1 ${x - reach} ${-y}`);
+    const ENDS = [['front_x', 'front_y', 'radius'], ['rear_x', 'rear_y', 'rear_radius']];
 
     function drawWheels() {
       const w = model.wheels;
-      canvas.layer.replaceChildren(...['front_x', 'rear_x'].flatMap((key) => {
-        const circle = s('circle', { cx: w[key], cy: -w.radius, r: w.radius, class: 'wheel' });
-        const hub = s('circle', { cx: w[key], cy: -w.radius, r: canvas.pixel() * 7, class: 'handle', stroke: '#d1242f' });
-        hub.dataset.axle = key;
-        circle.dataset.axle = key;
-        return [circle, hub];
+      const px = canvas.pixel();
+      canvas.layer.replaceChildren(...ENDS.flatMap(([kx, ky, kr], end) => {
+        const x = w[kx];
+        const y = w[ky];
+        const r = w[kr];
+        const opening = s('path', { d: cutPath(x, y, r * w.cut_scale, w.cut_below), class: 'cut-line' });
+        const circle = s('circle', { cx: x, cy: -y, r, class: 'wheel' });
+        const hub = s('circle', { cx: x, cy: -y, r: px * 6, class: 'handle', stroke: '#d1242f' });
+        const grip = s('rect', { x: x + r * 0.707 - px * 7, y: -y - r * 0.707 - px * 7, width: px * 14, height: px * 14, class: 'handle grip', stroke: '#d1242f' });
+        circle.dataset.axle = end;
+        hub.dataset.axle = end;
+        grip.dataset.size = end;
+        return [opening, circle, hub, grip];
       }));
-      WHEELS.forEach(([key]) => { if (document.activeElement !== inputs[key]) inputs[key].value = Number(model.wheels[key].toFixed(3)); });
-      if (viewer && tab === 'size') viewer.guides({ dims: model.align.dims, wheels: model.wheels });
+      WHEELS.forEach(([key]) => { if (document.activeElement !== inputs[key]) inputs[key].value = Number(Number(w[key]).toFixed(3)); });
+      below.checked = Boolean(w.cut_below);
+      if (viewer && tab === 'size') viewer.guides({ dims: model.align.dims, wheels: w });
     }
     async function saveWheels(previous) {
       try {
@@ -136,13 +166,21 @@ export async function modelPage(id, { show, onCleanup, current }) {
     }
     canvas.onZoom(drawWheels);
     canvas.svg.addEventListener('pointerdown', (event) => {
-      const key = event.target.dataset && event.target.dataset.axle;
-      if (!key || event.button !== 0) return;
+      const data = event.target.dataset || {};
+      const end = data.axle ?? data.size;
+      if (end === undefined || event.button !== 0) return;
+      const [kx, ky, kr] = ENDS[Number(end)];
       const previous = { ...model.wheels };
-      const offset = canvas.at(event)[0] - model.wheels[key];
+      const [u0, v0] = canvas.at(event);
       canvas.svg.setPointerCapture(event.pointerId);
+      const round = (value) => Number(value.toFixed(3));
       const move = (e) => {
-        model.wheels = { ...model.wheels, [key]: Number((canvas.at(e)[0] - offset).toFixed(3)) };
+        const [u, v] = canvas.at(e);
+        if (data.size !== undefined) { // the square: the radius is the distance from the hub
+          model.wheels = { ...model.wheels, [kr]: round(Math.max(0.1, Math.hypot(u - previous[kx], v - previous[ky]))) };
+        } else {
+          model.wheels = { ...model.wheels, [kx]: round(previous[kx] + u - u0), [ky]: round(Math.max(0.05, previous[ky] + v - v0)) };
+        }
         drawWheels();
       };
       const up = () => {
@@ -152,6 +190,11 @@ export async function modelPage(id, { show, onCleanup, current }) {
       };
       canvas.svg.addEventListener('pointermove', move);
       canvas.svg.addEventListener('pointerup', up);
+    });
+    below.addEventListener('change', () => {
+      const previous = { ...model.wheels };
+      model.wheels = { ...model.wheels, cut_below: below.checked ? 1 : 0 };
+      saveWheels(previous);
     });
     WHEELS.forEach(([key]) => inputs[key].addEventListener('change', () => {
       const previous = { ...model.wheels };
@@ -175,9 +218,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
           + `straightened by ${info.yaw_degrees}° and ${info.shift_mm} mm.`)),
       h('div', { class: 'panel' }, h('h2', {}, 'Check the wheels'),
         h('p', {}, 'The build cuts the lumpy wheels off the generated mesh and puts four clean, round game wheels in their place. These two red circles tell it where.'),
-        h('p', { class: 'muted' }, 'They are placed for you. If each circle covers a tyre, there is nothing to do. If not, drag it left or right onto the tyre (saved when you let go). Wrong size: change the radius below.'),
+        h('p', { class: 'muted' }, 'Drag a circle to move it (sideways and up or down), drag its square to change the radius. The dashed line, and the red areas on the 3D view, are what gets cut off. Saved when you let go.'),
         canvas.svg,
-        h('div', { class: 'fields' }, WHEELS.map(([key, label]) => field(label, inputs[key], WHEEL_TIPS[key])))),
+        h('div', { class: 'row actions' }, find, h('label', {}, below, 'also cut everything straight below the hubs'),
+          help('Use it if scraps of tyre or mud flaps stay hanging under the opening.')),
+        WHEEL_GROUPS.map(([title, items]) => h('div', {}, h('h3', {}, title),
+          h('div', { class: 'fields' }, items.map(([key, label]) => field(label, inputs[key], WHEEL_TIPS[key])))))),
       nextButton('outlines', 'Next: draw the outlines →'));
     drawWheels();
     requestAnimationFrame(drawWheels);

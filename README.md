@@ -33,8 +33,10 @@ a control does. The 3D views have buttons for the 3/4, front, side, rear and top
    - **Size and wheels**: type length, width, height and wheel size. The orientation and
      the photographed half are found from the camera of your photo; if the side view still shows the car wrongly,
      use **Turn the mesh** or **Detect orientation**. Proportions are kept by default (only the length is matched).
-     The two wheel circles say where the build puts its clean game wheels; drag them onto the tyres only if they are
-     off. The photographed half is mirrored to make the other one.
+     The tyres are found by themselves (**Find wheels automatically** does it again). The two wheel circles say where
+     the build puts its clean game wheels: drag them sideways, up or down, and drag the square for the radius; front
+     and rear are separate. The dashed line and the red areas in 3D show what is cut off the body; its size, depth
+     and whether everything below the hubs goes too are adjustable. The photographed half is mirrored to make the other one.
    - **Outlines**: draw windows, screens, lamps, plates, bumpers, dark trim and door lines on side, front and rear
      views with a metre grid. **Add** puts ready-made windows,\n     lamps, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
