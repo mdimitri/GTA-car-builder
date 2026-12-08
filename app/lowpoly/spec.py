@@ -26,6 +26,8 @@ KINDS = {  # kind: views it may be drawn in
     "wiper": ("front", "rear"),
     "exhaust": ("rear",),
     "skirt": ("side",),
+    "arch_trim": ("side",),
+    "window_trim": ("side",),
 }
 ADDED_KINDS = ("handle", "mirror", "wiper", "exhaust")
 SOURCES = ("photo", "shape", "typical")
@@ -34,8 +36,8 @@ LINE_WIDTH = 0.014
 MAX_SHAPES, MAX_POINTS = 120, 64
 
 # face labels in the built model
-PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE, ROOF, GRILLE, SKIRT = range(13)
-PRIORITY = ("skirt", "bumper", "trim", "door_line", "grille", "plate", "lamp", "indicator", "window", "screen")  # later wins
+PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE, ROOF, GRILLE, SKIRT, ARCH_TRIM, WINDOW_TRIM = range(15)
+PRIORITY = ("skirt", "arch_trim", "bumper", "trim", "window_trim", "door_line", "grille", "plate", "lamp", "indicator", "window", "screen")  # later wins
 
 
 def label_of(shape):
@@ -43,7 +45,7 @@ def label_of(shape):
         return {"front": LAMP_FRONT, "rear": LAMP_REAR, "side": LAMP_SIDE}[shape["view"]]
     return {"indicator": LAMP_SIDE, "window": GLASS, "screen": GLASS, "bumper": BUMPER, "plate": PLATE, "trim": TRIM,
             "door_line": DOOR_LINE, "grille": GRILLE,
-            "skirt": SKIRT}[shape["kind"]]
+            "skirt": SKIRT, "arch_trim": ARCH_TRIM, "window_trim": WINDOW_TRIM}[shape["kind"]]
 
 
 def empty():

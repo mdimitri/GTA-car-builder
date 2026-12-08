@@ -18,7 +18,8 @@ LAMPS = {"headlight": (255, 250, 214), "taillight": (222, 22, 34), "indicator": 
 PLATE_GREY = (205, 208, 212)          # stays inside the game's "light grey plate" range after shading, front and rear
 PARTS_VERSION = 1                     # of the part tags in a model file; docs/CAR_PARTS.md
 PARTS = ("body", "roof", "door_line", "handle", "mirror", "mirror_glass", "windscreen", "rear_window", "side_window",
-         "bumper", "skirt", "plate", "grille", "trim", "underside", "wiper", "exhaust", "headlight", "taillight", "indicator",
+         "bumper", "skirt", "arch_trim", "window_trim",
+         "plate", "grille", "trim", "underside", "wiper", "exhaust", "headlight", "taillight", "indicator",
          "side_indicator", "tyre", "rim")
 
 

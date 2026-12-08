@@ -127,6 +127,23 @@ class DetectorTests(unittest.TestCase):
         self.assertAlmostEqual(middle(plate)[1], 0.455, delta=0.03)
         self.assertEqual(find(answer["parts"], "plate", "rear")[0]["source"], "typical")
 
+    def test_body_trim_is_proposed_only_where_the_photo_shows_it(self):
+        plain = detect.detect(painted(views_of(*car_half()), (190, 190, 200)), WHEELS, log=lambda text: None)
+        self.assertFalse(find(plain["parts"], "arch_trim") or find(plain["parts"], "window_trim"))
+        views = painted(views_of(*car_half()), (90, 130, 200))
+        side = views["side"]
+        for x in (WHEELS["front_x"], WHEELS["rear_x"]):
+            distance = np.hypot(side["point"][..., 0] - x, side["point"][..., 1] - WHEELS["radius"])
+            side["rgb"][side["surface"] & (distance < WHEELS["radius"] * detect.GAP_SCALE + 0.065)] = (20, 20, 22)
+        lowest = min(v for w in find(plain["parts"], "window") for _, v in w["points"])
+        paint_box(side, -1.2, lowest - 0.035, 0.9, lowest - 0.01, (245, 245, 245))
+        answer = detect.detect(views, WHEELS, log=lambda text: None)
+        self.check(answer)
+        arches = find(answer["parts"], "arch_trim")
+        self.assertEqual(len(arches), 2)
+        np.testing.assert_allclose(sorted(middle(a)[0] for a in arches), (WHEELS["rear_x"], WHEELS["front_x"]), atol=0.03)
+        self.assertEqual(len(find(answer["parts"], "window_trim")), 1)
+
     def test_noise_and_odd_shapes_never_break_it(self):
         random = np.random.default_rng(3)
         noisy = views_of(*car_half())
@@ -208,6 +225,8 @@ class TaggedBuildTests(unittest.TestCase):
 
     def test_parts_are_tagged_and_small_parts_added(self):
         parts = detect.detect(views_of(*car_half()), WHEELS, log=lambda text: None)["parts"]
+        parts += [{"kind": "arch_trim", "view": "side", "points": detect.arch_points(1.25, 0.31, 0.37, 0.43)},
+                  {"kind": "window_trim", "view": "side", "points": detect.rect(-1.0, 0.86, 0.7, 0.9)}]
         report, path = self.build(parts, "car.glb")
         nodes = read_glb(path)
         document = header(path)
@@ -222,7 +241,7 @@ class TaggedBuildTests(unittest.TestCase):
                 materials.add(primitive["material"])
                 seen.add(tag["part"])
         self.assertLessEqual(materials, set(game.MATERIALS))
-        for part in ("body", "windscreen", "side_window", "handle", "mirror", "wiper", "exhaust", "tyre", "rim"):
+        for part in ("arch_trim", "window_trim", "body", "windscreen", "side_window", "handle", "mirror", "wiper", "exhaust", "tyre", "rim"):
             self.assertIn(part, seen)
         extras = document["asset"]["extras"]
         self.assertEqual(extras["parts_version"], game.PARTS_VERSION)

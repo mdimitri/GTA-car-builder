@@ -39,7 +39,9 @@ parts that come once per side.
 | skirt | trim | | yes | |
 | plate | trim | yes | | grey, as the game's plate search expects |
 | grille | trim | yes | | |
-| trim | trim | | | other dark strips and panels |
+| arch_trim | trim | | yes | mouldings around the wheel openings |
+| window_trim | trim | | yes | strip under the side windows |
+| trim | trim | | | other body trim: rubbing strips and dark panels |
 | underside | trim | | | wheel housings |
 | wiper | trim | yes | | added shape; see anchors |
 | exhaust | trim | | | added shape |

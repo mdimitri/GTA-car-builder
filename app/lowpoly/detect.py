@@ -1,4 +1,4 @@
-"""Find the parts of a car on its three drawing views: windows, screens, lamps, plates, bumpers and the small parts.
+"""Find the parts of a car on its three drawing views: windows, screens, lamps, plates, bumpers, body trim and the small parts.
 
 Evidence:
   "photo"   found in the photo laid onto the view (rectify.py)
@@ -21,6 +21,7 @@ from . import spec as specs
 from .priors import PRIORS
 
 RELIEF_WINDOW = 0.14       # metres: the surroundings a bump on the side is measured against
+GAP_SCALE = 1.27           # wheel radii: the shadowed gap around a tyre ends inside this
 FRAME_PIXELS = 1           # the glass sits this far (in view pixels) inside the opening's edge: seals and frames
 
 
@@ -665,10 +666,74 @@ def skirt_part(views, belt, paint, wheels):
     return [part("skirt", "side", rect(u0, low, u1, high), "photo", 0.45)]
 
 
+def arch_points(x, y, inner, outer, steps=9):
+    """A band over a wheel opening, as one outline."""
+    angles = [math.radians(8 + i * 164 / (steps - 1)) for i in range(steps)]
+    out = [(x + outer * math.cos(a), y + outer * math.sin(a)) for a in angles]
+    return out + [(x + inner * math.cos(a), y + inner * math.sin(a)) for a in reversed(angles)]
+
+
+def arch_trim(views, paint, wheels):
+    """Dark mouldings around the wheel openings. Only proposed when the photo shows one at both wheels: the shadowed
+    gap between a tyre and its arch looks much the same at a single wheel, so the band looked at starts outside it."""
+    side = views["side"]
+    if side.rgb is None or paint is None or paint[0] < 90:     # on a dark car it cannot be told from the paint
+        return []
+    dark = side.lab[..., 0] < min(80.0, paint[0] - 45)
+    depth = side.point[..., 2]
+    flank = float(np.percentile(depth[side.surface], 90))
+    outside = side.surface & (depth > flank - 0.09)             # not the inside of the wheel housing
+    out = []
+    for end in ("front", "rear"):
+        x = wheels[f"{end}_x"]
+        y = wheels.get(f"{end}_y", wheels["radius"])
+        radius = wheels["radius"] if end == "front" else wheels.get("rear_radius", wheels["radius"])
+        inner = radius * wheels.get("cut_scale", 1.18) + 0.005
+        clear = max(inner, radius * GAP_SCALE)                  # past the gap around the tyre
+        distance = np.hypot(side.u - x, side.v - y)
+        upper = (side.v > y + 0.35 * radius) & outside & side.seen
+
+        def share(low, high):
+            ring = upper & (distance >= clear + low) & (distance < clear + high)
+            return float(dark[ring].mean()) if ring.sum() > 60 else None
+
+        band, beyond = share(0.0, 0.05), share(0.09, 0.15)
+        if band is not None and beyond is not None and band > 0.7 and beyond < 0.3:
+            out.append(part("arch_trim", "side", arch_points(x, y, inner, clear + 0.05), "photo",
+                            0.3 + 0.4 * band * (1 - beyond)))
+    return out if len(out) == 2 else []
+
+
+def window_trim(views, paint, windows):
+    """A bright strip under the side windows (chrome or a light moulding), if the photo shows one."""
+    side = views["side"]
+    if side.rgb is None or paint is None or not windows:
+        return []
+    points = [p for w in windows for p in w["points"]]
+    u0, u1 = min(p[0] for p in points), max(p[0] for p in points)
+    low = min(p[1] for p in points)
+    bright = (side.lab[..., 0] > paint[0] + 40) & (side.hsv[..., 1] < 70)
+    across = (side.u >= u0 + 0.05) & (side.u <= u1 - 0.05) & side.seen
+
+    def share(row):
+        use = across[row]
+        return float(bright[row][use].mean()) if use.sum() > 60 else 0.0
+
+    rows = [r for r in range(side.row(low - 0.07), side.row(low + 0.03)) if share(r) > 0.65]
+    if not rows:
+        return []
+    best = max(rows, key=share)
+    below = share(max(0, best - 7))
+    if below > 0.3:                                            # a light surface, not a strip
+        return []
+    v = side.v0 + (best + 0.5) * side.px
+    return [part("window_trim", "side", rect(u0, v - 0.014, u1, v + 0.014), "photo", 0.3 + 0.4 * share(best))]
+
+
 # ---------------------------------------------------------------- merging with what is drawn already
 
-ONE_PER_VIEW = ("screen", "bumper", "plate", "grille", "mirror", "wiper", "exhaust", "skirt")
-SAME_PLACE = {("grille", "trim"), ("skirt", "trim")}        # (proposed, drawn): the same thing under another name
+ONE_PER_VIEW = ("window_trim", "screen", "bumper", "plate", "grille", "mirror", "wiper", "exhaust", "skirt")
+SAME_PLACE = {("grille", "trim"), ("skirt", "trim"), ("arch_trim", "trim"), ("window_trim", "trim")}        # (proposed, drawn): the same thing under another name
 
 
 def _extent(shape):
@@ -750,6 +815,8 @@ def detect(raw_views, wheels, log=print):
         found += attempt(f"{end} lamps, plate and bumper", [], lambda end=end: end_parts(views, facts, belt, paint, end))
     found += attempt("doors, handles and mirror", [], lambda: side_parts(views, facts, belt, paint, windows, wheels, relief))
     found += attempt("side skirt", [], lambda: skirt_part(views, belt, paint, wheels))
+    found += attempt("wheel arch trim", [], lambda: arch_trim(views, paint, wheels))
+    found += attempt("window strip", [], lambda: window_trim(views, paint, windows))
     found += attempt("wipers and exhaust", [], lambda: small_parts(facts, belt, found))
 
     kept = []

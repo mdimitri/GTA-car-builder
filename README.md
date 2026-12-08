@@ -42,7 +42,7 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      and rear are separate. The dashed line and the red areas in 3D show what is cut off the body; its size, depth
      and whether everything below the hubs goes too are adjustable. The photographed half is mirrored to make the other one.
    - **Outlines**: **Find parts automatically** proposes them (see *Finding parts* below), or draw windows, screens,
-     lamps, indicators, plates, bumpers, skirts, grille, dark trim, door lines, handles, mirrors, wipers and exhaust on
+     lamps, indicators, plates, bumpers, skirts, grille, dark trim, wheel arch trim, window strips, door lines, handles, mirrors, wipers and exhaust on
      side, front and rear views with a metre grid. **Add** puts ready-made windows,
      lamps, indicators, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
@@ -85,6 +85,10 @@ photo laid flat onto the side, front and rear. Every proposal says where it come
 - **photo**: seen in the photo (dashed);
 - **shape**: follows from the form of the mesh, such as glass areas or a mirror standing out (dashed);
 - **typical**: nothing was seen, it is where cars usually have it (dotted). Wipers and the exhaust always are.
+
+Body trim is told apart: rubbing strips along the doors (**Dark trim**), **Wheel arch trim** and the **Window strip**
+under the side windows. Arch trim and window strip are only proposed when the photo clearly shows them, and not on dark
+cars; draw them with **Add** otherwise.
 
 Check them all. Mirrors, windows and screens are usually close; lamps, rear plates and small parts often need moving.
 A photo taken from the front corner shows nothing of the rear. Moving, reshaping or pressing **Looks right** makes a

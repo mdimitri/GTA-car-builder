@@ -122,7 +122,7 @@ const LOOK_NAMES = [['original', 'as it is'], ['clay', 'clay'], ['gloss', 'gloss
 // the part tags of a build (game.PARTS), each in a colour of its own
 export const PART_COLOURS = {
   body: '#b8bec8', roof: '#d9dde3', door_line: '#7f1d1d', handle: '#0e7490', mirror: '#c026d3', mirror_glass: '#f0abfc',
-  windscreen: '#1d4ed8', rear_window: '#60a5fa', side_window: '#38bdf8', bumper: '#1f2937', skirt: '#854d0e',
+  windscreen: '#1d4ed8', rear_window: '#60a5fa', side_window: '#38bdf8', bumper: '#1f2937', skirt: '#854d0e', arch_trim: '#4d7c0f', window_trim: '#0f766e',
   plate: '#facc15', grille: '#475569', trim: '#7c3aed', underside: '#111111', wiper: '#dc2626', exhaust: '#a8a29e',
   headlight: '#fde68a', taillight: '#ef4444', indicator: '#f97316', side_indicator: '#fb923c', tyre: '#27272a', rim: '#10b981',
 };

@@ -10,6 +10,8 @@ const KINDS = { // kind: [views it may be drawn in, colour, label]
   plate: [['front', 'rear'], '#6b7280', 'Number plate'],
   bumper: [['side', 'front', 'rear'], '#111827', 'Bumper'],
   trim: [['side', 'front', 'rear'], '#7c3aed', 'Dark trim'],
+  arch_trim: [['side'], '#4d7c0f', 'Wheel arch trim'],
+  window_trim: [['side'], '#0f766e', 'Window strip'],
   door_line: [['side'], '#b42318', 'Door line'],
   grille: [['front', 'rear'], '#475569', 'Grille'],
   skirt: [['side'], '#854d0e', 'Side skirt'],
@@ -25,6 +27,14 @@ const SOURCES = { photo: 'found in the photo', shape: 'taken from the shape', ty
 // Ready-made elements: starting shapes sized to the car, to be dragged and resized into place.
 // L length, H height, W half width of the body; side view u = forward, front and rear u = right of centre.
 const box = (u0, v0, u1, v1) => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+// a band over a wheel whose hub is about one radius above the ground
+const archBand = (x, hub, inner, outer) => {
+  const arc = (radius) => Array.from({ length: 9 }, (_, i) => {
+    const a = ((8 + i * 20.5) * Math.PI) / 180;
+    return [x + radius * Math.cos(a), hub + radius * Math.sin(a)];
+  });
+  return [...arc(outer), ...arc(inner).reverse()];
+};
 const READY = {
   side: [
     ['window', 'Front side window', ({ L, H }) => [[[-0.02 * L, 0.63 * H], [0.17 * L, 0.63 * H], [0.07 * L, 0.86 * H], [-0.02 * L, 0.86 * H]]]],
@@ -32,6 +42,8 @@ const READY = {
     ['bumper', 'Bumper ends', ({ L, H }) => [box(0.39 * L, 0.24 * H, 0.52 * L, 0.37 * H), box(-0.52 * L, 0.24 * H, -0.39 * L, 0.37 * H)]],
     ['indicator', 'Side indicator', ({ L, H }) => [box(0.36 * L, 0.44 * H, 0.39 * L, 0.47 * H)]],
     ['trim', 'Sill strip', ({ H, rear, front, r }) => [box(rear + 1.25 * r, 0.17 * H, front - 1.25 * r, 0.23 * H)]],
+    ['arch_trim', 'Wheel arch trim', ({ front, rear, r }) => [front, rear].map((x) => archBand(x, r, r * 1.18, r * 1.18 + 0.055))],
+    ['window_trim', 'Window strip', ({ L, H }) => [box(-0.27 * L, 0.605 * H, 0.17 * L, 0.625 * H)]],
     ['door_line', 'Door lines', ({ L, H }) => [[[0.17 * L, 0.62 * H], [0.17 * L, 0.24 * H]], [[-0.05 * L, 0.62 * H], [-0.05 * L, 0.24 * H]]]],
     ['handle', 'Door handle', ({ L, H }) => [box(-0.04 * L, 0.54 * H, -0.04 * L + 0.15, 0.54 * H + 0.036)]],
     ['mirror', 'Door mirror', ({ L, H }) => [box(0.16 * L, 0.63 * H, 0.16 * L + 0.16, 0.63 * H + 0.11)]],
@@ -57,10 +69,10 @@ const READY = {
   ],
 };
 // The colours of the built model, for showing the outlines on the 3D car (as in app/lowpoly/build.py).
-const BUILT = { window: '#202b38', screen: '#202b38', indicator: '#ff9614', plate: '#cdd0d4', bumper: '#26282c', trim: '#383a3e', door_line: '#4a4e55',
+const BUILT = { window: '#202b38', screen: '#202b38', indicator: '#ff9614', plate: '#cdd0d4', bumper: '#26282c', trim: '#383a3e', arch_trim: '#2c2e32', window_trim: '#1e2024', door_line: '#4a4e55',
   grille: '#181a1e', skirt: '#2c2e32', handle: '#555a62', mirror: '#8d97a6', wiper: '#16171a', exhaust: '#606266' };
 const LAMPS = { front: '#fffad6', rear: '#de1622', side: '#ff9614' };
-const ORDER = ['skirt', 'bumper', 'trim', 'door_line', 'grille', 'plate', 'lamp', 'indicator', 'window', 'screen',
+const ORDER = ['skirt', 'arch_trim', 'bumper', 'trim', 'window_trim', 'door_line', 'grille', 'plate', 'lamp', 'indicator', 'window', 'screen',
   'handle', 'mirror', 'wiper', 'exhaust']; // later wins
 
 // { side: [{ colour, points }], front, rear } for the 3D viewer; a door line becomes thin strips.

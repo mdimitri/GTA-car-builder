@@ -17,15 +17,16 @@ ROOF_HEIGHT = 0.82         # paint faces above this share of the height, facing 
 FACING = {"side": (0, 0, 1.0), "front": (1.0, 0, 0), "rear": (-1.0, 0, 0)}
 TRIM_COLOURS = {  # before the game's shade is baked in
     specs.BUMPER: (38, 40, 44), specs.PLATE: game.PLATE_GREY, specs.TRIM: (56, 58, 62), specs.GRILLE: (24, 26, 30),
-    specs.SKIRT: (44, 46, 50),
+    specs.SKIRT: (44, 46, 50), specs.ARCH_TRIM: (44, 46, 50), specs.WINDOW_TRIM: (30, 32, 36),
     specs.UNDER: (14, 14, 16),
 }
 LAMP_MATERIALS = {specs.LAMP_FRONT: "headlight", specs.LAMP_REAR: "taillight", specs.LAMP_SIDE: "indicator"}
 PART_OF = {specs.PAINT: "body", specs.ROOF: "roof", specs.DOOR_LINE: "door_line", specs.BUMPER: "bumper",
            specs.PLATE: "plate", specs.GRILLE: "grille", specs.SKIRT: "skirt",
+           specs.ARCH_TRIM: "arch_trim", specs.WINDOW_TRIM: "window_trim",
            specs.TRIM: "trim", specs.UNDER: "underside",
            specs.LAMP_FRONT: "headlight", specs.LAMP_REAR: "taillight", specs.LAMP_SIDE: "indicator"}
-SIDED = ("side_indicator", "skirt", "side_window", "headlight", "taillight", "indicator", "handle", "mirror", "mirror_glass", "door_line")
+SIDED = ("arch_trim", "window_trim", "side_indicator", "skirt", "side_window", "headlight", "taillight", "indicator", "handle", "mirror", "mirror_glass", "door_line")
 ENDED = ("bumper", "plate", "grille", "headlight", "taillight", "indicator", "wiper")
 TYRE, RIM = (30, 30, 33), (172, 176, 182)
 GLASS_COLOUR = game.GLASS
@@ -430,6 +431,7 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     trim_colours = dict(TRIM_COLOURS)
     if options.get("trim_colour"):
         trim_colours[specs.TRIM] = trim_colours[specs.BUMPER] = tuple(options["trim_colour"])
+        trim_colours[specs.ARCH_TRIM] = tuple(options["trim_colour"])
     if options.get("roof"):
         trim_colours[specs.ROOF] = tuple(options["roof"])
     for label, colour in trim_colours.items():
