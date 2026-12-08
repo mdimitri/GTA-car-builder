@@ -18,7 +18,75 @@ export function createViewer(container) {
   let model = null;
   let alive = true;
   let request = 0;
-  let wired = false;
+  let mode = 'shaded'; // 'shaded', 'edges' (shaded with the triangles drawn on top) or 'wire'
+  const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x10141a, transparent: true, opacity: 0.55 });
+
+  function applyMode() {
+    if (!model) return;
+    const meshes = [];
+    model.traverse((node) => { if (node.isMesh) meshes.push(node); });
+    for (const node of meshes) {
+      const surface = node.material;
+      surface.wireframe = mode === 'wire';
+      surface.polygonOffset = mode === 'edges'; // pushes the surface back so that the lines stay visible
+      surface.polygonOffsetFactor = 1;
+      surface.polygonOffsetUnits = 1;
+      let lines = node.getObjectByName('edges');
+      if (mode === 'edges' && !lines) {
+        lines = new THREE.LineSegments(new THREE.WireframeGeometry(node.geometry), edgeMaterial);
+        lines.name = 'edges';
+        lines.raycast = () => {}; // the detail brush aims at the surface
+        node.add(lines);
+      }
+      if (lines) lines.visible = mode === 'edges';
+    }
+  }
+
+  // ---------------------------------------------------------------- outlines shown on the prepared mesh
+  // One picture per drawing view, looked up in the shader by the direction a surface faces.
+  const sheets = ['side', 'front', 'rear'].map(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 512;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return { canvas, texture, bounds: new THREE.Vector4(0, 0, 1, 1) };
+  });
+  const decalled = material.clone();
+  decalled.onBeforeCompile = (shader) => {
+    ['Side', 'Front', 'Rear'].forEach((name, i) => {
+      shader.uniforms[`map${name}`] = { value: sheets[i].texture };
+      shader.uniforms[`box${name}`] = { value: sheets[i].bounds };
+    });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vAt; varying vec3 vFacing;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = position; vFacing = normal;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vAt; varying vec3 vFacing;
+        uniform sampler2D mapSide, mapFront, mapRear; uniform vec4 boxSide, boxFront, boxRear;
+        vec4 sheet(sampler2D map, vec4 box, vec2 at) {
+          vec2 uv = (at - box.xy) / (box.zw - box.xy);
+          if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+          return texture2D(map, uv);
+        }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 way = normalize(vFacing);
+        vec4 mark = vec4(0.0);
+        if (abs(way.z) > 0.2) mark = sheet(mapSide, boxSide, vAt.xy);
+        vec4 other = vec4(0.0);
+        if (way.x > 0.2 && vAt.x > 0.0) other = sheet(mapFront, boxFront, vec2(abs(vAt.z), vAt.y));
+        if (way.x < -0.2 && vAt.x < 0.0) other = sheet(mapRear, boxRear, vec2(abs(vAt.z), vAt.y));
+        if (other.a > 0.5 && (mark.a < 0.5 || abs(way.x) > abs(way.z))) mark = other;
+        if (mark.a > 0.5) diffuseColor.rgb = mark.rgb;`);
+  };
+  let showElements = false;
+
+  function applyElements() {
+    if (!model || !model.userData.flat) return;
+    model.traverse((node) => { if (node.isMesh) node.material = showElements ? decalled : material; });
+    applyMode();
+  }
 
   function clear() {
     if (!model) return;
@@ -26,7 +94,9 @@ export function createViewer(container) {
     model.traverse((node) => {
       if (!node.isMesh) return;
       node.geometry.dispose();
-      if (node.material !== material) node.material.dispose();
+      const lines = node.getObjectByName('edges');
+      if (lines) lines.geometry.dispose();
+      if (node.material !== material && node.material !== decalled) node.material.dispose();
     });
     model = null;
   }
@@ -230,7 +300,9 @@ export function createViewer(container) {
           node.material = material;
         }
       });
-      model.traverse((node) => { if (node.isMesh) node.material.wireframe = wired; });
+      model.userData.flat = flat && !unlit;
+      applyElements();
+      applyMode();
       scene.add(model);
       frame(model, key, fit);
     },
@@ -258,6 +330,7 @@ export function createViewer(container) {
       geometry.computeVertexNormals();
       model = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
         vertexColors: true, flatShading: true, roughness: 0.75, metalness: 0.02, side: THREE.DoubleSide }));
+      applyMode();
       scene.add(model);
       painting = { half: data.vertices, weights: Array.from(data.weights), count, geometry, brush, changed, dirty: false };
       recolour(painting.weights.keys());
@@ -272,10 +345,37 @@ export function createViewer(container) {
         },
       };
     },
-    wireframe(on) {
-      wired = on;
-      material.wireframe = on;
-      if (model) model.traverse((node) => { if (node.isMesh) node.material.wireframe = on; });
+    // 'shaded', 'edges' or 'wire'
+    display(wanted) {
+      mode = wanted;
+      applyMode();
+    },
+    // items: { side: [{ colour, points }], front: [...], rear: [...] } drawn onto the prepared mesh, with the
+    // bounds of each drawing view; null shows the plain mesh again.
+    elements(items, views) {
+      showElements = Boolean(items);
+      if (items) {
+        ['side', 'front', 'rear'].forEach((name, i) => {
+          const { canvas, texture, bounds } = sheets[i];
+          const [u0, v0, u1, v1] = views[name];
+          bounds.set(u0, v0, u1, v1);
+          const pen = canvas.getContext('2d');
+          pen.clearRect(0, 0, canvas.width, canvas.height);
+          for (const { colour, points } of items[name]) {
+            pen.beginPath();
+            points.forEach(([u, v], k) => {
+              const x = ((u - u0) / (u1 - u0)) * canvas.width;
+              const y = ((v1 - v) / (v1 - v0)) * canvas.height;
+              if (k) pen.lineTo(x, y); else pen.moveTo(x, y);
+            });
+            pen.closePath();
+            pen.fillStyle = colour;
+            pen.fill();
+          }
+          texture.needsUpdate = true;
+        });
+      }
+      applyElements();
     },
     // A standard view at the present distance. ahead: "x" for game models, "z" for shape meshes.
     look(name, ahead = 'x') {
@@ -300,6 +400,9 @@ export function createViewer(container) {
       clearGuides();
       controls.dispose();
       material.dispose();
+      decalled.dispose();
+      edgeMaterial.dispose();
+      sheets.forEach((sheet) => sheet.texture.dispose());
       cursorGeometry.dispose();
       cursorMaterial.dispose();
       renderer.dispose();

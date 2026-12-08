@@ -15,7 +15,7 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
 
 A vehicle page has three numbered steps (photo and cutout, shape, game model) and a game model has four (size and
 wheels, outlines, detail brush, build and export). A tick marks a step that has something in it. Hover a **?** for what
-a control does. The 3D views have buttons for the 3/4, front, side, rear and top view and a wireframe switch.
+a control does. The 3D views have buttons for the 3/4, front, side, rear and top view and can show shading, shading with the triangle edges, or wireframe.
 
 1. Add photos, any of:
    - drop one or several images on the page, or choose them;
@@ -36,7 +36,7 @@ a control does. The 3D views have buttons for the 3/4, front, side, rear and top
      The two wheel circles say where the build puts its clean game wheels; drag them onto the tyres only if they are
      off. The photographed half is mirrored to make the other one.
    - **Outlines**: draw windows, screens, lamps, plates, bumpers, dark trim and door lines on side, front and rear
-     views with a metre grid. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
+     views with a metre grid. **Add** puts ready-made windows,\n     lamps, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
    - **Detail brush**: paint "more detail" or "less detail" on the mesh; both sides are painted together and the next
      build moves triangles accordingly.

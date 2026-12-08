@@ -136,6 +136,7 @@ function viewerPanel(placeholder = '') {
           const { createViewer } = await import('./viewer.js');
           if (mine !== generation) return;
           viewer = viewer || createViewer(box);
+          viewer.display(panel.querySelector('.viewer-tools select').value);
         }
         await viewer.load(url, { key });
       } catch (error) {

@@ -11,6 +11,54 @@ const KINDS = { // kind: [views it may be drawn in, colour, label]
   trim: [['side', 'front', 'rear'], '#7c3aed', 'Dark trim'],
   door_line: [['side'], '#b42318', 'Door line'],
 };
+// Ready-made elements: starting shapes sized to the car, to be dragged and resized into place.
+// L length, H height, W half width of the body; side view u = forward, front and rear u = right of centre.
+const box = (u0, v0, u1, v1) => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+const READY = {
+  side: [
+    ['window', 'Front side window', ({ L, H }) => [[[-0.02 * L, 0.63 * H], [0.17 * L, 0.63 * H], [0.07 * L, 0.86 * H], [-0.02 * L, 0.86 * H]]]],
+    ['window', 'Rear side window', ({ L, H }) => [[[-0.27 * L, 0.63 * H], [-0.05 * L, 0.63 * H], [-0.05 * L, 0.86 * H], [-0.23 * L, 0.86 * H]]]],
+    ['bumper', 'Bumper ends', ({ L, H }) => [box(0.39 * L, 0.24 * H, 0.52 * L, 0.37 * H), box(-0.52 * L, 0.24 * H, -0.39 * L, 0.37 * H)]],
+    ['lamp', 'Side indicator', ({ L, H }) => [box(0.36 * L, 0.44 * H, 0.39 * L, 0.47 * H)]],
+    ['trim', 'Sill strip', ({ H, rear, front, r }) => [box(rear + 1.25 * r, 0.17 * H, front - 1.25 * r, 0.23 * H)]],
+    ['door_line', 'Door lines', ({ L, H }) => [[[0.17 * L, 0.62 * H], [0.17 * L, 0.24 * H]], [[-0.05 * L, 0.62 * H], [-0.05 * L, 0.24 * H]]]],
+  ],
+  front: [
+    ['screen', 'Windscreen', ({ H, W }) => [[[0, 0.65 * H], [0.84 * W, 0.65 * H], [0.74 * W, 0.89 * H], [0, 0.89 * H]]]],
+    ['lamp', 'Headlamps', ({ H, W }) => [box(0.5 * W, 0.41 * H, 0.82 * W, 0.5 * H)]],
+    ['trim', 'Grille', ({ H, W }) => [box(0, 0.41 * H, 0.45 * W, 0.49 * H)]],
+    ['bumper', 'Bumper', ({ H, W }) => [box(0, 0.24 * H, 1.02 * W, 0.37 * H)]],
+    ['plate', 'Number plate', ({ H }) => [box(0, 0.25 * H, 0.26, 0.25 * H + 0.11)]],
+  ],
+  rear: [
+    ['screen', 'Rear window', ({ H, W }) => [[[0, 0.66 * H], [0.78 * W, 0.66 * H], [0.7 * W, 0.86 * H], [0, 0.86 * H]]]],
+    ['lamp', 'Tail lamps', ({ H, W }) => [box(0.62 * W, 0.44 * H, 0.9 * W, 0.58 * H)]],
+    ['bumper', 'Bumper', ({ H, W }) => [box(0, 0.24 * H, 1.02 * W, 0.37 * H)]],
+    ['plate', 'Number plate', ({ H }) => [box(0, 0.42 * H, 0.26, 0.42 * H + 0.11)]],
+  ],
+};
+// The colours of the built model, for showing the outlines on the 3D car (as in app/lowpoly/build.py).
+const BUILT = { window: '#2c3a4a', screen: '#2c3a4a', plate: '#ececec', bumper: '#26282c', trim: '#383a3e', door_line: '#1a1a1c' };
+const LAMPS = { front: '#ece8c4', rear: '#ac1a1a', side: '#e68c14' };
+const ORDER = ['bumper', 'trim', 'door_line', 'plate', 'lamp', 'window', 'screen']; // later wins
+
+// { side: [{ colour, points }], front, rear } for the 3D viewer; a door line becomes thin strips.
+export function elementsOf(spec) {
+  const out = { side: [], front: [], rear: [] };
+  [...spec.shapes].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)).forEach((shape) => {
+    const colour = shape.kind === 'lamp' ? LAMPS[shape.view] : BUILT[shape.kind];
+    if (shape.kind !== 'door_line') { out[shape.view].push({ colour, points: shape.points }); return; }
+    shape.points.slice(1).forEach(([bu, bv], i) => {
+      const [au, av] = shape.points[i];
+      const length = Math.hypot(bu - au, bv - av) || 1;
+      const nu = (-(bv - av) / length) * 0.01;
+      const nv = ((bu - au) / length) * 0.01;
+      out[shape.view].push({ colour, points: [[au + nu, av + nv], [bu + nu, bv + nv], [bu - nu, bv - nv], [au - nu, av - nv]] });
+    });
+  });
+  return out;
+}
+
 const VIEW_NAMES = { side: 'Right side', front: 'Front', rear: 'Rear' };
 const SNAP = 0.01;
 const CELL = 0.05; // metres; crease points are looked up in cells of this size
@@ -35,6 +83,7 @@ export function outlineEditor(model, onSaved) {
   const root = h('div', {});
   const viewBar = h('div', { class: 'row segmented' });
   const toolBar = h('div', { class: 'row' });
+  const readyBar = h('div', { class: 'row' });
   const holder = h('div', {});
   const status = h('span', { class: 'muted' });
   const notes = h('div', {});
@@ -192,6 +241,10 @@ export function outlineEditor(model, onSaved) {
           dot.dataset.corner = i;
           items.push(dot);
         });
+        const { u1, v0 } = extent(shape.points);
+        const grip = s('rect', { x: u1 + px * 6, y: -v0 + px * 6, width: px * 14, height: px * 14, class: 'handle grip', stroke: colour });
+        grip.dataset.resize = '1';
+        items.push(grip);
       }
     });
     if (draft) {
@@ -206,6 +259,53 @@ export function outlineEditor(model, onSaved) {
         s('path', { d: `M${u - 1.8 * r} ${-v}h${3.6 * r}M${u} ${-v - 1.8 * r}v${3.6 * r}`, class: 'snap' }));
     }
     canvas.layer.replaceChildren(...items);
+  }
+
+  function addReady(kind, make) {
+    const [L, H] = model.info.extents;
+    const wheels = model.wheels;
+    const size = { L, H, W: wheels.z + wheels.width / 2, front: wheels.front_x, rear: wheels.rear_x, r: wheels.radius };
+    remember();
+    for (const points of make(size)) {
+      spec.shapes.push({ kind, view, points: points.map(([u, v]) => [Number(u.toFixed(3)), Number(v.toFixed(3))]) });
+    }
+    selected = spec.shapes.length - 1;
+    corner = -1;
+    tool = 'select';
+    draft = null;
+    bars();
+    changed();
+    canvas.svg.focus({ preventScroll: true });
+  }
+
+  const extent = (points) => {
+    const us = points.map((p) => p[0]);
+    const vs = points.map((p) => p[1]);
+    return { u0: Math.min(...us), u1: Math.max(...us), v0: Math.min(...vs), v1: Math.max(...vs) };
+  };
+
+  // Drag the square handle: stretch the whole shape, keeping its upper left corner.
+  function resize(event) {
+    const before = copy(spec);
+    const original = copy(spec.shapes[selected].points);
+    const { u0, u1, v0, v1 } = extent(original);
+    canvas.svg.setPointerCapture(event.pointerId);
+    let moved = false;
+    const move = (e) => {
+      const now = canvas.at(e);
+      const ku = u1 > u0 ? Math.max(0.05, (now[0] - u0) / (u1 - u0)) : 1;
+      const kv = v1 > v0 ? Math.max(0.05, (v1 - now[1]) / (v1 - v0)) : 1;
+      spec.shapes[selected].points = original.map(([u, v]) => [Number((u0 + (u - u0) * ku).toFixed(4)), Number((v1 - (v1 - v) * kv).toFixed(4))]);
+      moved = true;
+      draw();
+    };
+    const up = () => {
+      canvas.svg.removeEventListener('pointermove', move);
+      canvas.svg.removeEventListener('pointerup', up);
+      if (moved) { remember(before); changed(); }
+    };
+    canvas.svg.addEventListener('pointermove', move);
+    canvas.svg.addEventListener('pointerup', up);
   }
 
   function insertCorner(shape, point) {
@@ -240,6 +340,7 @@ export function outlineEditor(model, onSaved) {
       return draw();
     }
     const target = event.target.dataset || {};
+    if (target.resize && spec.shapes[selected]) return resize(event);
     if (target.shape === undefined) { selected = -1; corner = -1; return draw(); }
     selected = Number(target.shape);
     corner = target.corner === undefined ? -1 : Number(target.corner);
@@ -283,6 +384,8 @@ export function outlineEditor(model, onSaved) {
   }
 
   function bars() {
+    readyBar.replaceChildren(...READY[view].map(([kind, label, make]) => h('button', { class: 'small', onclick: () => addReady(kind, make) },
+      h('span', { class: 'dot', style: `background:${KINDS[kind][1]}` }), `+ ${label}`)));
     viewBar.replaceChildren(...Object.entries(VIEW_NAMES).map(([key, name]) => h('button', {
       class: key === view ? 'on' : '', onclick: () => { view = key; tool = 'select'; draft = null; selected = -1; bars(); open(); },
     }, name)));
@@ -349,13 +452,16 @@ export function outlineEditor(model, onSaved) {
   showNotes(model.spec_warnings);
   root.append(
     h('div', { class: 'toolbar' }, h('span', { class: 'tool-label' }, 'View'), viewBar,
+      h('span', { class: 'tool-label' }, 'Add'),
+      h('div', { class: 'row' }, readyBar, help('Puts a ready-made element on the car. Drag it into place, drag the square to resize it, or drag single corners to shape it.')),
       h('span', { class: 'tool-label' }, 'Draw'), toolBar,
       h('span', { class: 'tool-label' }, 'Snap'),
       h('div', { class: 'row' }, h('label', {}, 'to creases', h('span', { class: 'slider' }, radius, radiusText)),
         help('Points jump to the nearest edge of the mesh within this distance on screen. 0 turns it off; hold Alt to place one point freely.'),
         h('label', {}, showCreases, 'show the creases'))),
     h('details', {}, h('summary', {}, 'How to draw'), h('ul', {},
-      h('li', {}, 'Pick a kind, click the corners, then click the first corner (or press Enter) to close.'),
+      h('li', {}, 'Quickest: press an "Add" button, drag the element into place and drag the square handle to resize it.'),
+      h('li', {}, 'To draw your own: pick a kind, click the corners, then click the first corner (or press Enter) to close.'),
       h('li', {}, 'In Select mode drag shapes or corners; double-click an edge to add a corner; Delete removes.'),
       h('li', {}, 'Mouse wheel zooms, right-drag pans, Ctrl+Z and Ctrl+Y undo and redo, Esc cancels.'),
       h('li', {}, 'In the front and rear views draw on one half; it is mirrored.'))),
@@ -363,6 +469,7 @@ export function outlineEditor(model, onSaved) {
     h('div', { class: 'row' },
       h('button', { onclick: () => step(undo, redo) }, 'Undo'), h('button', { onclick: () => step(redo, undo) }, 'Redo'),
       h('button', { onclick: remove }, 'Delete selected'), versions, status),
+    h('div', { class: 'muted' }, 'The 3D view below shows the elements on the car in the colours of the built model.'),
     notes);
   bars();
   open();

@@ -1,7 +1,7 @@
 // The game model page: size and wheels, outlines, detail brush, build and export.
 import { h, api, action, toast, when, help, field, stepsNav, viewerTools } from './util.js';
 import { s, stage } from './draw.js';
-import { outlineEditor } from './outlines.js';
+import { outlineEditor, elementsOf } from './outlines.js';
 
 const DIMS = [['length', 'Length (m)'], ['width', 'Width without door mirrors (m)'], ['height', 'Height (m)'],
   ['wheel_radius', 'Wheel radius (m)'], ['wheel_width', 'Wheel width (m)']];
@@ -51,14 +51,16 @@ export async function modelPage(id, { show, onCleanup, current }) {
       const { createViewer } = await import('./viewer.js');
       if (!current()) return false;
       viewer = viewer || createViewer(viewerBox);
+      viewer.display(viewerPanel.querySelector('.viewer-tools select').value);
     }
     return true;
   }
 
-  async function view3d(url, title, { guides = false, flat = false, unlit = false } = {}) {
+  async function view3d(url, title, { guides = false, flat = false, unlit = false, elements = false } = {}) {
     viewerTitle.textContent = title;
     if (!(await ensureViewer())) return;
     viewer.guides(guides ? { dims: model.align.dims, wheels: model.wheels } : null);
+    viewer.elements(elements ? elementsOf(model.spec) : null, model.info.views);
     if (url === shownUrl) return;
     shownUrl = url;
     try {
@@ -180,11 +182,15 @@ export async function modelPage(id, { show, onCleanup, current }) {
 
   // ------------------------------------------------ outlines
   function outlinesTab() {
-    editor = editor || outlineEditor(model, (spec) => { model.spec = spec; drawSteps(); });
+    editor = editor || outlineEditor(model, (spec) => {
+      model.spec = spec;
+      drawSteps();
+      if (viewer && tab === 'outlines') viewer.elements(elementsOf(spec), model.info.views);
+    });
     body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Windows, lamps, bumpers and lines'), editor.root),
       nextButton('detail', 'Next: paint where detail matters →'));
     requestAnimationFrame(editor.redraw);
-    showPrepared();
+    view3d(`/api/models/${id}/view.glb?s=${model.stamp}`, 'The elements on the car', { flat: true, elements: true });
   }
 
   // ------------------------------------------------ detail brush

@@ -113,13 +113,14 @@ export const stepsNav = (items, current, pick) => h('nav', { class: 'steps', 'ar
 }, h('span', { class: 'step-number' }, item.done ? '✓' : String(i + 1)),
 h('span', {}, h('b', {}, item.label), item.note ? h('small', {}, item.note) : null))));
 
-// View buttons and wireframe switch for a 3D viewer. ahead: the axis the car's nose points along.
+// View buttons and the choice of shading, edges or wireframe for a 3D viewer. ahead: the axis the car's nose points along.
 export function viewerTools(viewer, ahead) {
-  const wire = h('input', { type: 'checkbox' });
-  wire.addEventListener('change', () => viewer() && viewer().wireframe(wire.checked));
+  const show = h('select', {}, [['shaded', 'shaded'], ['edges', 'shaded + edges'], ['wire', 'wireframe']]
+    .map(([value, label]) => h('option', { value }, label)));
+  show.addEventListener('change', () => viewer() && viewer().display(show.value));
   return h('div', { class: 'row tight viewer-tools' },
     [['iso', '3/4'], ['front', 'Front'], ['side', 'Side'], ['rear', 'Rear'], ['top', 'Top']].map(([key, label]) => h('button', {
       class: 'small', onclick: () => viewer() && viewer().look(key, ahead) }, label)),
-    h('label', {}, wire, 'wireframe'),
+    h('label', {}, 'Show', show),
     help('Drag to turn, mouse wheel to zoom, right button to move.'));
 }
