@@ -434,5 +434,64 @@ class FeatureApiTests(AppCase):
         self.assertEqual(reset["build_values"], reset["build_defaults"])
 
 
+class DeleteTests(AppCase):
+    def finished_job(self):
+        job_id = self.queue(self.cutout_id())["id"]
+        self.assertEqual(self.wait(job_id)["state"], "succeeded")
+        return self.app.state.db.get("job", job_id)
+
+    def test_deleting_a_mesh_removes_what_only_it_used(self):
+        db, store = self.app.state.db, self.app.state.store
+        job = self.finished_job()
+        mesh = store.path(job["output_sha256"], "glb")
+        twin = db.insert("job", vehicle_id=job["vehicle_id"], photo_id=job["photo_id"], cutout_id=job["cutout_id"],
+                         params=job["params"], state="succeeded", output_sha256=job["output_sha256"])
+        model_id = db.insert("model", vehicle_id=job["vehicle_id"], job_id=job["id"], align={})
+        built = store.put_bytes(b"a build", "glb")
+        picture_sha = store.put_bytes(b"its picture", "jpg")
+        build_id = db.insert("build", model_id=model_id, options={}, report={}, output_sha256=built,
+                             preview_sha256=picture_sha, manifest={})
+        folder = Path(db.path).parent / "models" / str(model_id)
+        folder.mkdir(parents=True)
+        (folder / "half.npz").write_bytes(b"x")
+
+        self.assertEqual(self.client.delete(f"/api/jobs/{job['id']}").status_code, 200)
+        self.assertIsNone(db.get("job", job["id"]))
+        self.assertIsNone(db.get("model", model_id))
+        self.assertIsNone(db.get("build", build_id))
+        self.assertFalse(folder.exists() or store.path(built, "glb").exists())
+        self.assertTrue(mesh.exists())                      # the other job still points to the same mesh
+        self.assertEqual(self.client.delete(f"/api/jobs/{twin}").status_code, 200)
+        self.assertFalse(mesh.exists())
+        self.assertEqual(self.client.delete(f"/api/jobs/{twin}").status_code, 404)
+
+    def test_cutout_photo_and_vehicle(self):
+        db, store = self.app.state.db, self.app.state.store
+        job = self.finished_job()
+        photo, cutout = db.get("photo", job["photo_id"]), db.get("cutout", job["cutout_id"])
+        image = store.path(cutout["sha256"], "png")
+        self.client.delete(f"/api/photos/{photo['id']}/cutouts")
+        self.assertTrue(image.exists())                     # a mesh was made from it: only hidden
+        shown = self.client.get(f"/api/vehicles/{job['vehicle_id']}").json()
+        self.assertEqual(shown["photos"][0]["cutouts"], [])
+        self.client.delete(f"/api/photos/{photo['id']}")    # hidden too, for the same reason
+        self.assertIsNotNone(db.get("job", job["id"]))
+        self.assertEqual(self.client.get(f"/api/vehicles/{job['vehicle_id']}").json()["photos"], [])
+        self.assertEqual(self.client.delete(f"/api/vehicles/{job['vehicle_id']}").status_code, 200)
+        for table in ("vehicle", "photo", "cutout", "job", "model", "build"):
+            self.assertEqual(db.query(f"SELECT * FROM {table}"), [], table)
+        self.assertEqual([p for p in store.root.rglob("*") if p.is_file()], [])
+
+    def test_waiting_jobs_are_not_deleted(self):
+        self.close()
+        self.open(start_worker=False)
+        job_id = self.queue(self.cutout_id())["id"]
+        job = self.app.state.db.get("job", job_id)
+        for path in (f"/api/jobs/{job_id}", f"/api/vehicles/{job['vehicle_id']}",
+                     f"/api/photos/{job['photo_id']}?with_meshes=true"):
+            self.assertEqual(self.client.delete(path).status_code, 409, path)
+        self.assertIsNotNone(self.app.state.db.get("job", job_id))
+
+
 if __name__ == "__main__":
     unittest.main()

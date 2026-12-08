@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
-from . import APP_ID, VERSION, config, cutout as cutouts, logs, logs_api, models_api, scoring, sources
+from . import APP_ID, VERSION, cleanup, config, cutout as cutouts, logs, logs_api, models_api, scoring, sources
 from .db import Database
 from .events import hub
 from .images import MAX_BYTES, BadImage, png_bytes, read_image
@@ -195,7 +195,7 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         item = need("vehicle", vehicle_id)
         item["photos"] = db.query("SELECT * FROM photo WHERE vehicle_id=? AND deleted=0 ORDER BY id", (vehicle_id,))
         for photo in item["photos"]:
-            photo["cutouts"] = db.query("SELECT * FROM cutout WHERE photo_id=? ORDER BY id DESC", (photo["id"],))
+            photo["cutouts"] = db.query("SELECT * FROM cutout WHERE photo_id=? AND deleted=0 ORDER BY id DESC", (photo["id"],))
         item["jobs"] = scoring.ranked(job_rows("j.vehicle_id=?", (vehicle_id,)))
         return item
 
@@ -203,14 +203,6 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
     def rename_vehicle(vehicle_id: int, body: dict = Body(...)):
         item = need("vehicle", vehicle_id)
         db.update("vehicle", vehicle_id, name=clean_name(body.get("name"), item["name"]))
-        return {"ok": True}
-
-    @app.delete("/api/vehicles/{vehicle_id}")
-    def remove_vehicle(vehicle_id: int):
-        need("vehicle", vehicle_id)
-        if db.one("SELECT id FROM job WHERE vehicle_id=? AND state IN ('queued','running')", (vehicle_id,)):
-            raise HTTPException(409, "cancel its queued and running jobs first")
-        db.update("vehicle", vehicle_id, deleted=1)  # hidden; files and history stay on disk
         return {"ok": True}
 
     # ---- photos ---------------------------------------------------------------------------------
@@ -274,14 +266,6 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
             raise HTTPException(422, "the source address must start with http:// or https://")
         if values:
             db.update("photo", photo_id, **values)
-        return {"ok": True}
-
-    @app.delete("/api/photos/{photo_id}")
-    def remove_photo(photo_id: int):
-        need("photo", photo_id)
-        if db.one("SELECT id FROM job WHERE photo_id=? AND state IN ('queued','running')", (photo_id,)):
-            raise HTTPException(409, "cancel its queued and running jobs first")
-        db.update("photo", photo_id, deleted=1)
         return {"ok": True}
 
     @app.get("/api/photos/{photo_id}/image")
@@ -545,7 +529,8 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         return JSONResponse(item["manifest"])
 
     scoring.register(app, scorer, store, need)
-    models_api.register(app, db, store, data, state, need, scorer)
+    model_lock = models_api.register(app, db, store, data, state, need, scorer)
+    cleanup.register(app, cleanup.Cleaner(db, store, data, model_lock, scorer.lock), need)
 
     # ---- front end ------------------------------------------------------------------------------
 

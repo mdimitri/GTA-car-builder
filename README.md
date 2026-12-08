@@ -75,6 +75,16 @@ roll, field of view, size and position, watch the IoU, let **Refine from here** 
 by hand is never replaced by itself. Loose slivers that a shape
 decoder leaves around the car (FlashVDM writes very many) are removed from new meshes and ignored in older ones.
 
+## Deleting
+
+- **Delete** on a mesh or job removes it with its game model and builds. **Clear failed and cancelled** and **Delete
+  all meshes** do the same for several at once. Queued and running jobs must be cancelled first.
+- A game model can be deleted on its own page (the mesh stays), and builds one by one or all together.
+- A cutout can be deleted; a photo can be deleted, or only hidden if you want to keep the meshes made from it.
+  **Delete vehicle** removes everything of that vehicle.
+- Deleting asks first and cannot be undone. A stored file goes only when nothing else uses it. A cutout that a mesh
+  was made from is hidden, not erased. Exported models and logs are never touched.
+
 ## How jobs behave
 
 - The shape model is loaded when the app starts, in a separate worker process that stays between jobs (it holds the

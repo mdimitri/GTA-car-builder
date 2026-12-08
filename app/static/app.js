@@ -1,4 +1,4 @@
-import { h, api, action, toast, safeLink, when, report, help, field, stepsNav, viewerTools } from './util.js';
+import { h, api, action, toast, safeLink, when, report, help, field, stepsNav, viewerTools, erase } from './util.js';
 import { openEditor } from './editor.js';
 import { modelPage } from './model.js';
 import { startStatus } from './status.js';
@@ -93,8 +93,24 @@ function jobButtons(job, refresh, view, existing = null) {
       await refresh();
     }) }, 'Vary'),
     h('a', { href: `#/job/${job.id}` }, 'details'),
-    h('a', { href: `#/logs?file=jobs/job-${job.id}.log` }, 'log'));
+    h('a', { href: `#/logs?file=jobs/job-${job.id}.log` }, 'log'),
+    ['queued', 'running'].includes(job.state) ? null : h('button', { class: 'quiet danger push', onclick: action(async () => {
+      const what = job.state === 'succeeded' ? `mesh #${job.id}, with its game model and builds if it has any` : `job #${job.id}`;
+      if (!await erase(`jobs/${job.id}`, `Delete ${what}?`)) return;
+      if (location.hash.startsWith('#/job/')) location.hash = `#/vehicle/${job.vehicle_id}`;
+      else route();
+    }) }, 'Delete'));
 }
+
+/** Delete several jobs one after another; queued and running ones are never in the list. */
+async function eraseJobs(jobs, question) {
+  if (!jobs.length) { toast('Nothing to delete.'); return; }
+  if (!confirm(`${question}\n\nThis cannot be undone. Exported models stay.`)) return;
+  for (const job of jobs) await api(`jobs/${job.id}`, { method: 'DELETE' });
+  toast(`Deleted ${jobs.length}.`);
+  route();
+}
+const failed = (jobs) => jobs.filter((j) => ['failed', 'cancelled'].includes(j.state));
 
 // The viewer is loaded only when first needed. With a placeholder the panel is there from the start.
 function viewerPanel(placeholder = '') {
@@ -445,7 +461,10 @@ async function vehiclePage(id) {
           current ? h('button', { 'data-tip': 'Paint away leftovers or bring back lost parts', onclick: action(async () => {
             editorBox.replaceChildren(await openEditor(photo, cutouts.get(photo.id), (saved) => { cutouts.set(photo.id, saved); drawCutout(); }));
           }) }, 'Erase / restore…') : null,
-          current ? h('button', { class: 'primary', onclick: () => { source = photo.id; go('shape'); } }, 'Next: make the shape →') : null),
+          current ? h('button', { class: 'primary', onclick: () => { source = photo.id; go('shape'); } }, 'Next: make the shape →') : null,
+          current ? h('button', { class: 'quiet danger', 'data-tip': 'Throw the cutout away; the photo stays', onclick: action(async () => {
+            if (await erase(`photos/${photo.id}/cutouts`, 'Delete the cutout of this photo? Meshes already made from it are kept.')) route();
+          }) }, 'Delete cutout') : null),
         editorBox,
       ].filter(Boolean));
     }
@@ -475,12 +494,24 @@ async function vehiclePage(id) {
         h('img', { class: 'preview', src: `/api/photos/${photo.id}/image`, alt: photo.title || photo.filename || 'photo' }),
         record(),
         ...photo.warnings.map((w) => h('div', { class: 'warn' }, w)),
-        h('div', { class: 'row actions' }, h('button', { class: 'quiet', onclick: action(async () => {
-          if (!confirm('Remove this photo from the vehicle? Finished jobs are kept.')) return;
-          await api(`photos/${photo.id}`, { method: 'DELETE' });
-          route();
-        }) }, 'Remove photo'))),
+        photoButtons(photo)),
       box));
+  }
+
+  function photoButtons(photo) {
+    const made = jobs.filter((j) => j.photo_id === photo.id).length;
+    const button = (label, path, question) => h('button', { class: 'quiet danger', onclick: action(async () => {
+      if (await erase(path, question)) route();
+    }) }, label);
+    if (!made) return h('div', { class: 'row actions' }, button('Delete photo', `photos/${photo.id}`, 'Delete this photo and its cutout?'));
+    return h('div', { class: 'row actions' },
+      h('button', { class: 'quiet', 'data-tip': 'The photo leaves this page; its meshes stay', onclick: action(async () => {
+        if (!confirm('Hide this photo? Its meshes are kept.')) return;
+        await api(`photos/${photo.id}`, { method: 'DELETE' });
+        route();
+      }) }, 'Hide photo'),
+      button(`Delete photo and its ${made} mesh job(s)`, `photos/${photo.id}?with_meshes=true`,
+        `Delete this photo with its cutout, ${made} mesh job(s) and their game models and builds?`));
   }
 
   function photosTab() {
@@ -565,7 +596,13 @@ async function vehiclePage(id) {
     body.replaceChildren(h('div', { class: 'split' },
       h('div', {}, newShapePanel(),
         h('div', { class: 'panel' }, h('h2', {}, 'Meshes ', help('Queued and running first, then finished meshes with the best score first. '
-          + 'The score compares the mesh outline with the photo and checks symmetry and wheel shape.')), jobsBox)),
+          + 'The score compares the mesh outline with the photo and checks symmetry and wheel shape.')), jobsBox,
+          h('div', { class: 'row actions' },
+            h('button', { class: 'quiet danger', onclick: action(() => eraseJobs(failed(jobs), `Delete ${failed(jobs).length} failed and cancelled job(s)?`)) }, 'Clear failed and cancelled'),
+            h('button', { class: 'quiet danger', onclick: action(() => {
+              const idle = jobs.filter((j) => !['queued', 'running'].includes(j.state));
+              return eraseJobs(idle, `Delete all ${idle.length} mesh job(s) of this vehicle, with their game models and builds?`);
+            }) }, 'Delete all meshes')))),
       h('div', { class: 'sticky' }, viewer.panel)));
   }
 
@@ -582,11 +619,9 @@ async function vehiclePage(id) {
   }));
   show(
     h('div', { class: 'row page-head' }, title,
-      h('button', { class: 'quiet push', onclick: action(async () => {
-        if (!confirm(`Remove "${vehicle.name}" from the list?`)) return;
-        await api(`vehicles/${id}`, { method: 'DELETE' });
-        location.hash = '#/';
-      }) }, 'Remove vehicle')),
+      h('button', { class: 'quiet danger push', onclick: action(async () => {
+        if (await erase(`vehicles/${id}`, `Delete "${vehicle.name}" with all its photos, meshes, game models and builds?`)) location.hash = '#/';
+      }) }, 'Delete vehicle')),
     stepBar, body);
   render();
   await refreshJobs(vehicle.jobs);
@@ -614,7 +649,11 @@ async function jobsPage() {
       : h('p', { class: 'muted' }, 'No jobs.'));
   }
   filter.addEventListener('change', action(refresh));
-  show(h('h1', {}, 'Job history'), h('div', { class: 'row' }, h('label', {}, 'Show', filter)), box);
+  show(h('h1', {}, 'Job history'), h('div', { class: 'row' }, h('label', {}, 'Show', filter),
+    h('button', { class: 'quiet danger push', onclick: action(async () => {
+      const gone = failed(await api('jobs'));
+      await eraseJobs(gone, `Delete ${gone.length} failed and cancelled job(s)?`);
+    }) }, 'Clear failed and cancelled')), box);
   await refresh();
   poll(refresh);
 }

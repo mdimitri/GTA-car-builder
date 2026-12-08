@@ -1,5 +1,5 @@
 // The game model page: size and wheels, outlines, detail brush, build and export.
-import { h, api, action, toast, when, help, field, stepsNav, viewerTools } from './util.js';
+import { h, api, action, toast, when, help, field, stepsNav, viewerTools, erase } from './util.js';
 import { s, stage } from './draw.js';
 import { outlineEditor, elementsOf } from './outlines.js';
 
@@ -432,6 +432,14 @@ export async function modelPage(id, { show, onCleanup, current }) {
       .map(([key, label]) => `${label} ${build.options[key]}`).join(' · ') || 'defaults';
   }
 
+  function deleteBuild(build, label = 'Delete this build') {
+    return h('button', { class: 'quiet danger', onclick: action(async () => {
+      if (!await erase(`builds/${build.id}`, `Delete build #${build.id}?`)) return;
+      await reload();
+      buildTab();
+    }) }, label);
+  }
+
   function compareTable(chosen) {
     return h('div', { class: 'panel' }, h('h2', {}, 'Compare builds'), h('table', {},
       h('tr', {}, ['Build', 'Preview', 'Triangles', 'Error mean / max', 'Settings that differ from the defaults', ''].map((t) => h('th', {}, t))),
@@ -447,7 +455,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
             const values = Object.fromEntries(model.build_params.filter((p) => b.options[p.name] !== undefined).map((p) => [p.name, b.options[p.name]]));
             model = { ...(await api(`models/${id}/settings`, { method: 'PUT', json: { build: values } })), stamp: model.stamp };
             buildTab(b);
-          }) }, 'Use settings')))))));
+          }) }, 'Use settings'),
+          deleteBuild(b, 'Delete')))))));
   }
 
   function buildTab(chosen = null) {
@@ -501,6 +510,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
       colourPanel(),
       sliderPanel(() => buildTab(build)),
       build ? h('div', { class: 'panel' }, h('h2', {}, `Build ${build.id}`),
+        h('div', { class: 'row' }, deleteBuild(build),
+          model.builds.length > 1 ? h('button', { class: 'quiet danger', onclick: action(async () => {
+            if (!await erase(`models/${id}/builds`, `Delete every build of this game model (${model.builds.length} shown)?`)) return;
+            await reload();
+            buildTab();
+          }) }, 'Delete all builds') : null),
         h('img', { class: 'preview', src: `/api/builds/${build.id}/preview.jpg`, alt: 'two views of the built model' }),
         reportBlock(build),
         build.report.error ? h('label', {}, map, 'error heat map in the 3D view (instead of the colours)') : null,
@@ -548,7 +563,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
     h('div', { class: 'row page-head' }, h('a', { class: 'back', href: `#/vehicle/${model.vehicle_id}` }, '← vehicle'),
       h('h1', {}, `Game model: ${model.vehicle_name}`),
       h('a', { class: 'push', href: `#/job/${model.job_id}` }, 'shape job'),
-      h('a', { href: `#/logs?file=jobs/model-${id}.log` }, 'log')),
+      h('a', { href: `#/logs?file=jobs/model-${id}.log` }, 'log'),
+      h('button', { class: 'quiet danger', 'data-tip': 'Size, wheels, outlines, painting and builds. The shape mesh stays.', onclick: action(async () => {
+        if (await erase(`models/${id}`, 'Delete this game model with its outlines, painted detail and builds? The shape mesh is kept.')) {
+          location.hash = `#/vehicle/${model.vehicle_id}`;
+        }
+      }) }, 'Delete game model')),
     tabs, layout);
   render();
 }

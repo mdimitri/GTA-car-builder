@@ -528,3 +528,5 @@ def register(app, db, store, data, state, need, scorer):
         need("vehicle", vehicle_id)
         return db.query("SELECT id, job_id, created_at FROM model WHERE vehicle_id=? AND deleted=0 ORDER BY id DESC",
                         (vehicle_id,))
+
+    return lock  # deleting must not run beside a preparation or a build

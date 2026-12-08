@@ -124,3 +124,11 @@ export function viewerTools(viewer, ahead) {
     h('label', {}, 'Show', show),
     help('Drag to turn, mouse wheel to zoom, right button to move.'));
 }
+
+/** Ask, then DELETE; says how much disk space that freed. False if the answer was no. */
+export async function erase(path, question) {
+  if (!confirm(`${question}\n\nThis cannot be undone. Exported models stay.`)) return false;
+  const done = await api(path, { method: 'DELETE' });
+  toast(`Deleted. ${(done.bytes_freed / 1e6).toFixed(1)} MB freed.`);
+  return true;
+}
