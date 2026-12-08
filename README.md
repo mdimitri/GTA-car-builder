@@ -19,17 +19,25 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
    - type a car model in the search box. Results come from Wikimedia Commons and Openverse and are limited to CC0,
      CC BY, CC BY-SA and public domain. **Refresh: fetch more** loads further pages. Click the photos you want.
 2. **Cut out** the background (rembg, largest object). **Erase / restore** fixes leftovers with a brush or polygons.
-3. **Generate shape** with a seed, step count and mesh grid. About 5 minutes at 50 steps and grid 384 on an
-   RTX 4070 laptop. **Re-roll seed** queues another try.
+3. **Generate shape** with a seed, step count, guidance scale, mesh grid and volume decoder (**Standard** or
+   **FlashVDM**, a faster decoder of the same model). About 5 minutes at 50 steps and grid 384 on an RTX 4070 laptop
+   with the standard decoder. **Re-roll seed** queues another try; **Vary** also moves steps and guidance within a
+   range you set. Finished meshes of a photo are scored and listed best first (see *Ranking* below).
 4. While it runs, coarse previews of the shape appear in the 3D view. Afterwards look at the mesh, download the GLB,
    read the run manifest. **Job history** lists every job.
 5. **Make game model** on a finished job:
    - **Size and wheels**: type length, width, height and wheel size. Swap front and back or the kept half if needed;
      drag the wheel circles onto the wheels. The photographed half is mirrored to make the other one.
    - **Outlines**: draw windows, screens, lamps, plates, bumpers, dark trim and door lines on side, front and rear
-     views with a metre grid. Saved by itself; undo, redo and earlier versions are there.
+     views with a metre grid. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
+     itself; undo, redo and earlier versions are there.
+   - **Detail brush**: paint "more detail" or "less detail" on the mesh; both sides are painted together and the next
+     build moves triangles accordingly.
    - **Build and export**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
-     pairs, stray glass, how well glass matches the outlines). **Export** writes `<name>/<name>.glb`, a preview, a
+     pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, shading,
+     denoising and panel flattening (both off at 0, the default) and are saved per model. **Build variation** builds
+     again with slightly changed settings; every build is kept and compared in a table. An error heat map shows the
+     distance to the prepared mesh in mm. **Take colours from the photo** suggests paint, roof and trim colour. **Export** writes `<name>/<name>.glb`, a preview, a
      provenance file, `index.json` and `CREDITS.md` into the export folder (default `data/exports`). The app refuses
      to write anywhere inside `D:\GTA`.
 
@@ -39,9 +47,23 @@ and uses x forward, y up, z right, in metres.
 Source page, author and licence are recorded for every searched photo. Your own photos show "Licence unknown" until
 you fill the record in. Licence data comes from the search services; check the source page when it matters.
 
+## Status bar
+
+The bar at the bottom shows whether the shape model is loaded and a progress bar for everything running (model
+loading, shape job, mesh preparation, build, camera fit). Click it for the latest 50 log lines.
+
+## Ranking
+
+For each mesh the app searches the camera of the photo (yaw, pitch, roll, distance, focal length, position) that makes
+the mesh silhouette overlap the cutout best, on the CPU. Score = 100 x overlap (IoU) - 0.5 x mirror residual (mm) -
+0.15 x wheel residual (mm), at the profile's real size. The overlay picture shows the fitted silhouette on the photo.
+It is a guide, not a judgement of quality: look at the meshes.
+
 ## How jobs behave
 
-- One GPU job at a time, each in its own process, so running out of memory or a driver crash does not stop the app.
+- The shape model is loaded when the app starts, in a separate worker process that stays between jobs (it holds the
+  model in main memory and gives the GPU memory back after each job). One GPU job at a time. Running out of memory or
+  a driver crash ends the worker, not the app; a fresh worker loads the model again.
 - The queue survives a restart. A crashed or interrupted job runs again with the same settings (three attempts at
   most). Out of memory and other errors are not retried by themselves, and no setting is ever lowered to make a job fit.
 - Each finished job has a `manifest.json`: input hashes and licence record, parameters, model revision and weight
@@ -50,7 +72,8 @@ you fill the record in. Licence data comes from the search services; check the s
 
 ## Settings
 
-The Settings page edits `settings.json`: port, data folder, steps, grid, seed, background removal model, VRAM cap,
+The Settings page edits `settings.json`: port, data folder, steps, grid, seed, guidance, volume decoder, variation
+ranges, background removal model, VRAM cap,
 job time limit, live previews, export folder, the game model profile (default sizes, triangle target and limit, wheel
 sides, paint), image sources on or off, an optional Openverse token and an optional contact line. Image sites are
 sent a generic User-Agent; the contact line is added to it only if you fill it in. Port and data folder apply after a
@@ -59,7 +82,7 @@ restart; moving the data folder does not move existing files.
 ## Logs
 
 Always on, in `logs/`: `app.log` (rotating, 10 x 5 MB) has every request, versions, settings at start, browser errors
-and full tracebacks; `logs/jobs/job-<n>.log` and `model-<n>.log` have the commands, parameters, input hashes, stage
+and full tracebacks; `worker.log` has the model worker's output between jobs; `logs/jobs/job-<n>.log` and `model-<n>.log` have the commands, parameters, input hashes, stage
 times, GPU memory samples and all output of one shape job or game model; `crash.log` catches native crashes. The
 **Logs** page shows, filters and zips them. The Openverse token and your contact line are blanked; they do contain
 folder paths, file names and search words, so read a zip before sharing it.
@@ -102,7 +125,8 @@ venv\Scripts\python.exe -m unittest discover -s tests -t .
 ## Limits
 
 One photo per vehicle (no multi-view). The shape model guesses the sides it cannot see, and the mirrored half is a copy,
-so anything one-sided (a fuel flap, an exhaust) appears on both. No textures: colour comes from the paint and the
+so anything one-sided (a fuel flap, an exhaust) appears on both. The camera fit uses only the outline, so it can
+confuse front and back on boxy shapes, and photo colours include whatever light and reflections the photo has. No textures: colour comes from the paint and the
 drawn parts. The export does not install anything into a game.
 
 ## Licence note

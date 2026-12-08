@@ -321,7 +321,7 @@ class AppCase(unittest.TestCase):
 class ApiTests(AppCase):
     def test_front_end_is_served(self):
         self.assertIn("Vehicle Builder", self.client.get("/").text)
-        for name in ("app.js", "viewer.js", "editor.js", "util.js", "vendor/three/three.module.min.js",
+        for name in ("app.js", "viewer.js", "editor.js", "util.js", "status.js", "model.js", "outlines.js", "vendor/three/three.module.min.js",
                      "vendor/three/addons/loaders/GLTFLoader.js", "vendor/three/addons/controls/OrbitControls.js"):
             response = self.client.get("/static/" + name)
             self.assertEqual(response.status_code, 200, name)
@@ -473,7 +473,8 @@ class JobTests(AppCase):
         job = self.wait(job_id)
         self.assertEqual(job["state"], "succeeded", job["log_tail"])
         manifest = self.client.get(f"/api/jobs/{job_id}/manifest.json").json()
-        self.assertEqual(manifest["parameters"], {"seed": 7, "steps": 5, "octree": 256, "vram_cap": 0.95})
+        self.assertEqual(manifest["parameters"], {"seed": 7, "steps": 5, "octree": 256, "guidance": 5.0,
+                                                  "decoder": "standard", "vram_cap": 0.95})
         for key in ("photo", "cutout"):
             self.assertEqual(len(manifest["inputs"][key]["sha256"]), 64)
         self.assertEqual(manifest["metrics"]["triangles"], 3072)
