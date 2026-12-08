@@ -497,6 +497,8 @@ def register(app, db, store, data, state, need, scorer):
     def export_build(build_id: int, body: dict = Body(...)):
         row = need("build", build_id)
         model = need("model", row["model_id"])
+        if "game" not in row["report"]:
+            raise HTTPException(409, "this build is in the old file layout, which the game cannot read; build again")
         if not row["report"]["passed"] and not body.get("allow_failed"):
             raise HTTPException(409, "this build did not pass its checks")
         name = " ".join(str(body.get("name") or "").split())[:120] or db.get("vehicle", model["vehicle_id"])["name"]

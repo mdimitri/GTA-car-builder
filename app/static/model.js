@@ -517,6 +517,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
             buildTab();
           }) }, 'Delete all builds') : null),
         h('img', { class: 'preview', src: `/api/builds/${build.id}/preview.jpg`, alt: 'two views of the built model' }),
+        build.report.game ? null : h('div', { class: 'warn' }, 'Made before builds followed the game’s file layout: the game cannot read it. Build again.'),
         reportBlock(build),
         build.report.error ? h('label', {}, map, 'error heat map in the 3D view (instead of the colours)') : null,
         h('div', { class: 'row' }, h('a', { href: `/api/builds/${build.id}/model.glb` }, 'Download GLB'),

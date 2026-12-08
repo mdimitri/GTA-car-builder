@@ -5,23 +5,23 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from . import error, params, smooth, spec as specs
+from . import error, game, params, smooth, spec as specs
 from .align import SEAM, axles, compact, complete, cut_wheels, mirrored, split_edges
 from .progress import say
-from .glb import read_glb, write_glb
+from .glb import read_glb, write_game_glb, write_glb
 from .render import project, raster, view_raster
 from .simplify import Simplifier
 
 COARSE_FACES = params.BY_NAME["coarse_faces"]["default"]
 ROOF_HEIGHT = 0.82         # paint faces above this share of the height, facing up, can be a second colour
 FACING = {"side": (0, 0, 1.0), "front": (1.0, 0, 0), "rear": (-1.0, 0, 0)}
-TRIM_COLOURS = {
-    specs.BUMPER: (38, 40, 44), specs.LAMP_FRONT: (236, 232, 196), specs.LAMP_REAR: (172, 26, 26),
-    specs.PLATE: (236, 236, 236), specs.TRIM: (56, 58, 62), specs.DOOR_LINE: (26, 26, 28),
-    specs.UNDER: (14, 14, 16), specs.LAMP_SIDE: (230, 140, 20),
+TRIM_COLOURS = {  # before the game's shade is baked in
+    specs.BUMPER: (38, 40, 44), specs.PLATE: game.PLATE_GREY, specs.TRIM: (56, 58, 62), specs.DOOR_LINE: (26, 26, 28),
+    specs.UNDER: (14, 14, 16),
 }
+LAMP_MATERIALS = {specs.LAMP_FRONT: "headlight", specs.LAMP_REAR: "taillight", specs.LAMP_SIDE: "indicator"}
 TYRE, RIM = (30, 30, 33), (172, 176, 182)
-GLASS_COLOUR = (44, 58, 74)
+GLASS_COLOUR = game.GLASS
 NODES = ("body", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr")
 TOLERANCE = 0.008
 
@@ -211,20 +211,27 @@ def smooth_parts(v, f, groups, crease_deg=40.0):
 
 
 def glb_node(name, v, f, materials, colours, translation=(0, 0, 0), crease_deg=40.0):
-    """materials: per face name; colours: per face RGB 0..255 (vertex colour)."""
+    """materials: per face name; colours: per face RGB 0..255 (used by trim; the other materials have their own)."""
+    _, shading, corner = smooth_parts(v, f, np.zeros(len(f), np.int64), game.CREASE_DEG)
+    shading = shading[corner]  # (faces, 3, 3): the normals the daylight is baked from
     primitives = []
-    for material in ("paint", "glass", "trim"):
+    for material in game.MATERIALS:
         chosen = np.nonzero(materials == material)[0]
         if not len(chosen):
             continue
-        faces, face_colours = f[chosen], colours[chosen]
-        palette, group = np.unique(face_colours, axis=0, return_inverse=True)
-        positions, normals, indices = smooth_parts(v, faces, group.reshape(-1), crease_deg)
-        vertex_colour = np.ones((len(positions), 3))
-        vertex_colour[indices.reshape(-1)] = (np.repeat(face_colours, 3, axis=0) / 255) ** 2.2
-        primitives.append({"material": material, "positions": positions, "normals": normals,
-                           "colours": vertex_colour, "indices": indices})
+        faces = f[chosen]
+        _, normals, indices = smooth_parts(v, faces, np.zeros(len(faces), np.int64), crease_deg)
+        base = np.repeat(colours[chosen], 3, axis=0)
+        primitives.append({"material": material, "positions": v[faces].reshape(-1, 3),
+                           "normals": normals[indices].reshape(-1, 3),
+                           "colours": game.vertex_colours(material, base, shading[chosen].reshape(-1, 3))})
     return {"name": name, "translation": translation, "primitives": primitives}
+
+
+def body_arrays(node):
+    """{material: (positions (T, 3, 3), colours (T, 3, 3))} of a node made by glb_node."""
+    return {part["material"]: (part["positions"].reshape(-1, 3, 3), part["colours"].reshape(-1, 3, 3))
+            for part in node["primitives"]}
 
 
 # ---------------------------------------------------------------- build
@@ -339,7 +346,11 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     body_v, body_f = mirrored(half, half_faces)
     body_labels = np.concatenate((half_labels, half_labels))
 
-    materials = np.where(body_labels == specs.PAINT, "paint", np.where(body_labels == specs.GLASS, "glass", "trim"))
+    materials = np.full(len(body_f), "trim", dtype="<U9")
+    materials[body_labels == specs.PAINT] = "paint"
+    materials[body_labels == specs.GLASS] = "glass"
+    for label, material in LAMP_MATERIALS.items():
+        materials[body_labels == label] = material
     colours = np.full((len(body_f), 3), 255)
     trim_colours = dict(TRIM_COLOURS)
     if options.get("trim_colour"):
@@ -355,11 +366,15 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
         x, y, _ = front if end == "front" else rear
         nodes.append(glb_node(name, wv, wf, np.full(len(wf), "trim"), wc,
                               (x, y, side * wheels["z"]), crease_deg=p["crease_deg"]))
-    write_glb(out_path, nodes, {"paint": options["paint"], "glass": GLASS_COLOUR},
-              extras={"axes": "x forward, y up, z right, metres"})
+    placed = game.mounts(body_arrays(nodes[0]))  # what the game will place by itself
+    write_game_glb(out_path, nodes, options["paint"],
+                   extras={"axes": "x forward, y up, z right, metres", "mounts": placed,
+                           "size": np.round(body_v.max(0) - body_v.min(0), 3).tolist()})
     say("Low-poly: running the checks", 0.8)
     report = verify(out_path, body_v, body_f, body_labels, surface, shapes, p)
     report["shapes_without_surface"] = untouched
+    report["game"] = placed
+    report["warnings"] += game.warnings(placed)
     if untouched:
         report["warnings"].append("Shape(s) " + ", ".join(map(str, untouched)) + " did not touch the visible surface.")
     for end, (_, height, size) in (("front", front), ("rear", rear)):
@@ -512,12 +527,13 @@ def preview_colours(nodes, paint):
         for part in node["primitives"]:
             vertices.append(part["positions"] + np.array(node["translation"]))
             faces.append(part["indices"].astype(np.int64) + offset)
-            if part["material"] == "trim":  # its colour is in the vertices
-                rgb = 255 * np.clip(part["colours"], 0, 1) ** (1 / 2.2)
+            material = part["material"]
+            if material == "trim":  # its colour is in the vertices
+                rgb = 255 * np.clip(part["colours"], 0, 1)
                 colours.append(rgb[part["indices"][:, 0]])
             else:
-                shade = paint if part["material"] == "paint" else GLASS_COLOUR
-                colours.append(np.tile(shade, (len(part["indices"]), 1)))
+                flat = {"paint": paint, "glass": GLASS_COLOUR, **game.LAMPS}[material]
+                colours.append(np.tile(flat, (len(part["indices"]), 1)))
             offset += len(part["positions"])
     return np.concatenate(vertices), np.concatenate(faces), np.concatenate(colours)
 

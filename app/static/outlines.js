@@ -6,6 +6,7 @@ const KINDS = { // kind: [views it may be drawn in, colour, label]
   window: [['side'], '#1f6feb', 'Side window'],
   screen: [['front', 'rear'], '#1f6feb', 'Windscreen / rear window'],
   lamp: [['side', 'front', 'rear'], '#d97706', 'Lamp'],
+  indicator: [['side', 'front', 'rear'], '#ff9614', 'Indicator'],
   plate: [['front', 'rear'], '#6b7280', 'Number plate'],
   bumper: [['side', 'front', 'rear'], '#111827', 'Bumper'],
   trim: [['side', 'front', 'rear'], '#7c3aed', 'Dark trim'],
@@ -19,13 +20,14 @@ const READY = {
     ['window', 'Front side window', ({ L, H }) => [[[-0.02 * L, 0.63 * H], [0.17 * L, 0.63 * H], [0.07 * L, 0.86 * H], [-0.02 * L, 0.86 * H]]]],
     ['window', 'Rear side window', ({ L, H }) => [[[-0.27 * L, 0.63 * H], [-0.05 * L, 0.63 * H], [-0.05 * L, 0.86 * H], [-0.23 * L, 0.86 * H]]]],
     ['bumper', 'Bumper ends', ({ L, H }) => [box(0.39 * L, 0.24 * H, 0.52 * L, 0.37 * H), box(-0.52 * L, 0.24 * H, -0.39 * L, 0.37 * H)]],
-    ['lamp', 'Side indicator', ({ L, H }) => [box(0.36 * L, 0.44 * H, 0.39 * L, 0.47 * H)]],
+    ['indicator', 'Side indicator', ({ L, H }) => [box(0.36 * L, 0.44 * H, 0.39 * L, 0.47 * H)]],
     ['trim', 'Sill strip', ({ H, rear, front, r }) => [box(rear + 1.25 * r, 0.17 * H, front - 1.25 * r, 0.23 * H)]],
     ['door_line', 'Door lines', ({ L, H }) => [[[0.17 * L, 0.62 * H], [0.17 * L, 0.24 * H]], [[-0.05 * L, 0.62 * H], [-0.05 * L, 0.24 * H]]]],
   ],
   front: [
     ['screen', 'Windscreen', ({ H, W }) => [[[0, 0.65 * H], [0.84 * W, 0.65 * H], [0.74 * W, 0.89 * H], [0, 0.89 * H]]]],
     ['lamp', 'Headlamps', ({ H, W }) => [box(0.5 * W, 0.41 * H, 0.82 * W, 0.5 * H)]],
+    ['indicator', 'Front indicators', ({ H, W }) => [box(0.83 * W, 0.41 * H, 0.92 * W, 0.5 * H)]],
     ['trim', 'Grille', ({ H, W }) => [box(0, 0.41 * H, 0.45 * W, 0.49 * H)]],
     ['bumper', 'Bumper', ({ H, W }) => [box(0, 0.24 * H, 1.02 * W, 0.37 * H)]],
     ['plate', 'Number plate', ({ H }) => [box(0, 0.25 * H, 0.26, 0.25 * H + 0.11)]],
@@ -33,14 +35,15 @@ const READY = {
   rear: [
     ['screen', 'Rear window', ({ H, W }) => [[[0, 0.66 * H], [0.78 * W, 0.66 * H], [0.7 * W, 0.86 * H], [0, 0.86 * H]]]],
     ['lamp', 'Tail lamps', ({ H, W }) => [box(0.62 * W, 0.44 * H, 0.9 * W, 0.58 * H)]],
+    ['indicator', 'Rear indicators', ({ H, W }) => [box(0.62 * W, 0.37 * H, 0.9 * W, 0.435 * H)]],
     ['bumper', 'Bumper', ({ H, W }) => [box(0, 0.24 * H, 1.02 * W, 0.37 * H)]],
     ['plate', 'Number plate', ({ H }) => [box(0, 0.42 * H, 0.26, 0.42 * H + 0.11)]],
   ],
 };
 // The colours of the built model, for showing the outlines on the 3D car (as in app/lowpoly/build.py).
-const BUILT = { window: '#2c3a4a', screen: '#2c3a4a', plate: '#ececec', bumper: '#26282c', trim: '#383a3e', door_line: '#1a1a1c' };
-const LAMPS = { front: '#ece8c4', rear: '#ac1a1a', side: '#e68c14' };
-const ORDER = ['bumper', 'trim', 'door_line', 'plate', 'lamp', 'window', 'screen']; // later wins
+const BUILT = { window: '#202b38', screen: '#202b38', indicator: '#ff9614', plate: '#cdd0d4', bumper: '#26282c', trim: '#383a3e', door_line: '#1a1a1c' };
+const LAMPS = { front: '#fffad6', rear: '#de1622', side: '#ff9614' };
+const ORDER = ['bumper', 'trim', 'door_line', 'plate', 'lamp', 'indicator', 'window', 'screen']; // later wins
 
 // { side: [{ colour, points }], front, rear } for the 3D viewer; a door line becomes thin strips.
 export function elementsOf(spec) {

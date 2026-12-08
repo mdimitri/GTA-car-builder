@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createLooks } from './looks.js';
+import { createGameLook } from './gamelook.js';
 
 export function createViewer(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -32,6 +33,9 @@ export function createViewer(container) {
   let look = 'original';
   let facets = false;
   let lamp = { on: false, direction: 45, height: 35, power: 1, spin: false };
+  const BACKGROUND = scene.background.clone();
+  const gameLook = createGameLook(scene); // for builds in the game's file layout
+  let toldGame = () => {};
 
   function eachSurface(fn) {
     if (model) model.traverse((node) => { if (node.isMesh) fn(node); });
@@ -175,6 +179,8 @@ export function createViewer(container) {
       if (![material, decalled, cutting].includes(node.material)) node.material.dispose();
     });
     model = null;
+    gameLook.leave();
+    toldGame(false);
   }
 
   function resize() {
@@ -200,6 +206,8 @@ export function createViewer(container) {
       placeSun();
     }
     controls.update();
+    scene.background.copy(BACKGROUND);
+    gameLook.frame(time / 1000, camera, lamp, look === 'original' && mode !== 'wire' && !painting, scene.background);
     renderer.render(scene, camera);
   });
 
@@ -382,17 +390,20 @@ export function createViewer(container) {
       stopPainting();
       clear();
       model = gltf.scene;
+      const info = gltf.asset?.extras;
+      const asGame = !unlit && info?.format === 'game';
+      if (asGame) gameLook.dress(model, info);
       model.traverse((node) => {
         if (!node.isMesh) return;
         if (unlit) {
           node.material.dispose();
           node.material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
-        } else if (flat) {
+        } else if (flat && !asGame) {
           node.geometry.computeVertexNormals();
           node.material = material;
         }
       });
-      model.userData.flat = flat && !unlit;
+      model.userData.flat = flat && !unlit && !asGame;
       model.traverse((node) => { if (node.isMesh && !node.geometry.attributes.normal) node.geometry.computeVertexNormals(); });
       looks.fit(model);
       applyElements();
@@ -400,6 +411,7 @@ export function createViewer(container) {
       applyMode();
       scene.add(model);
       frame(model, key, fit);
+      toldGame(asGame);
     },
     // data: { vertices, faces (flat arrays of the half mesh), weights }. brush() -> { mode, radius, strength }.
     // changed(weights) is called after every stroke. Left button paints, right button turns the view.
@@ -451,6 +463,12 @@ export function createViewer(container) {
       facets = flat;
       applyLook();
       applyMode();
+    },
+    // { hour, colour, blink, plates }; shown(true or false) is told whether a model drawn as in the game is in the view
+    game(wanted, shown) {
+      gameLook.set(wanted);
+      toldGame = shown;
+      shown(gameLook.active());
     },
     // { on, direction (degrees around), height (degrees up), power, spin }
     light(wanted) {
@@ -511,6 +529,7 @@ export function createViewer(container) {
       clearGuides();
       controls.dispose();
       looks.dispose();
+      gameLook.dispose();
       material.dispose();
       decalled.dispose();
       cutting.dispose();

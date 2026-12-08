@@ -3,6 +3,7 @@
     venv\\Scripts\\python.exe -m unittest discover -s tests -t .
 """
 import io
+import struct
 import json
 import os
 import shutil
@@ -20,7 +21,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import config, cutout, exporter, logs, previews, sources
-from app.lowpoly import align, spec as specs
+from app.lowpoly import align, game, spec as specs
 from app.images import BadImage, read_image
 from app.server import create_app
 
@@ -427,6 +428,13 @@ class ModelAndLogTests(AppCase):
         first = send("PUT", f"/api/models/{model_id}/spec", spec).json()["spec_id"]
         self.assertEqual(send("PUT", f"/api/models/{model_id}/spec", spec).json()["spec_id"], first)
 
+        def patch(kind, view, u0, v0, u1, v1):
+            return {"kind": kind, "view": view, "points": [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]}
+
+        spec["shapes"] += [patch("plate", "front", 0.0, 0.55, 0.24, 0.67), patch("lamp", "front", 0.4, 0.6, 0.6, 0.75),
+                           patch("lamp", "rear", 0.4, 0.6, 0.6, 0.75), patch("indicator", "rear", 0.4, 0.4, 0.6, 0.52)]
+        self.assertEqual(send("PUT", f"/api/models/{model_id}/spec", spec).status_code, 200)
+
         built = send("POST", f"/api/models/{model_id}/build", {"paint": "#336699"})
         self.assertEqual(built.status_code, 200, built.text)
         build = built.json()
@@ -435,7 +443,12 @@ class ModelAndLogTests(AppCase):
         self.assertTrue(report["nodes_ok"])
         self.assertEqual((report["mirror_mismatches"], report["stray_glass"]), (0, 0))
         self.assertLessEqual(report["triangles_total"], 5000)
-        self.assertIn("glass", report["materials"])
+        for material in ("paint", "glass", "trim", "headlight", "taillight", "indicator"):
+            self.assertIn(material, report["materials"])
+        self.assertEqual(sorted(report["game"]["lamps"]), ["front", "rear"])
+        self.assertAlmostEqual(report["game"]["plates"]["front"][3], 0.48, delta=0.03)
+        self.assertGreater(report["game"]["indicators"]["rear"][0] * -1, 1.9)
+        self.check_game_file(self.client.get(f"/api/builds/{build['id']}/model.glb").content)
 
         exported = send("POST", f"/api/builds/{build['id']}/export", {"name": "Test box"})
         self.assertEqual(exported.status_code, 200, exported.text)
@@ -445,6 +458,30 @@ class ModelAndLogTests(AppCase):
         log = self.client.get("/api/logs/tail", params={"file": f"jobs/model-{model_id}.log"}).json()["lines"]
         self.assertTrue(any("exported as test_box" in line for line in log))
         self.assertTrue(any("build: simplified" in line for line in log))
+
+    def check_game_file(self, data):
+        """The layout the game reads: its materials, no indices, float colours that are the colours on screen."""
+        length = struct.unpack_from("<I", data, 12)[0]
+        document = json.loads(data[20:20 + length])
+        blob = data[28 + length:]
+        self.assertEqual([m["name"] for m in document["materials"]], list(game.MATERIALS))
+        self.assertEqual(document["asset"]["extras"]["format"], "game")
+        self.assertEqual([n["name"] for n in document["nodes"]], ["body", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"])
+
+        def read(index):
+            accessor = document["accessors"][index]
+            view = document["bufferViews"][accessor["bufferView"]]
+            self.assertEqual((accessor["componentType"], accessor["type"]), (5126, "VEC3"))
+            return np.frombuffer(blob, "<f4", accessor["count"] * 3, view["byteOffset"]).reshape(-1, 3)
+
+        found = {}
+        for part in document["meshes"][0]["primitives"]:
+            self.assertNotIn("indices", part)
+            self.assertEqual(len(read(part["attributes"]["POSITION"])) % 3, 0)
+            found[game.MATERIALS[part["material"]]] = read(part["attributes"]["COLOR_0"]) * 255
+        np.testing.assert_allclose(found["headlight"][0], game.LAMPS["headlight"], atol=0.6)
+        np.testing.assert_allclose(found["glass"][0], np.array(game.GLASS) * 0.9, atol=0.6)
+        self.assertTrue(np.allclose(found["paint"][:, :1], found["paint"]))  # only the shade; the game adds the colour
 
     def test_logs_page_and_browser_reports(self):
         job_id = self.queue(self.cutout_id())["id"]

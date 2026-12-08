@@ -1,8 +1,11 @@
-"""Write and read the game's GLB layout: named nodes, materials paint / glass / trim, vertex colours."""
+"""Write and read GLB files: the game's car layout (write_game_glb, see game.py), and the indexed files that only the
+app's own 3D view reads (write_glb: prepared mesh and heat map)."""
 import json
 import struct
 
 import numpy as np
+
+from . import game
 
 MATERIALS = ("paint", "glass", "trim")
 
@@ -69,6 +72,48 @@ def write_glb(path, nodes, material_colours, extras=None):
         handle.write(struct.pack("<I4s", len(blob), b"BIN\0") + bytes(blob))
 
 
+def write_game_glb(path, nodes, paint, extras=None):
+    """nodes: [{name, translation, primitives: [{material, positions, normals, colours (T*3, 3)}]}], three corners per
+    triangle in order. paint: the car colour (RGB 0..255) shown by other programs; the game brings its own."""
+    blob = bytearray()
+    views, accessors, meshes, out_nodes = [], [], [], []
+
+    def add(array, bounds=False):
+        data = array.astype("<f4").tobytes()
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data), "target": 34962})
+        blob.extend(data)
+        item = {"bufferView": len(views) - 1, "componentType": 5126, "count": len(array), "type": "VEC3"}
+        if bounds:
+            item["min"], item["max"] = array.min(0).tolist(), array.max(0).tolist()
+        accessors.append(item)
+        return len(accessors) - 1
+
+    for node in nodes:
+        primitives = [{"attributes": {"POSITION": add(part["positions"].astype("<f4"), bounds=True),
+                                      "NORMAL": add(part["normals"]), "COLOR_0": add(part["colours"])},
+                       "material": game.MATERIALS.index(part["material"]), "mode": 4} for part in node["primitives"]]
+        meshes.append({"name": node["name"], "primitives": primitives})
+        out_nodes.append({"name": node["name"], "mesh": len(meshes) - 1,
+                          "translation": [float(x) for x in node.get("translation", (0, 0, 0))]})
+    materials = [{"name": name, "doubleSided": True, "extensions": {"KHR_materials_unlit": {}},
+                  "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": 1}}
+                 for name in game.MATERIALS]
+    materials[0]["pbrMetallicRoughness"]["baseColorFactor"] = [min(1.0, c / 255 * game.SHADE_MAX) for c in paint] + [1]
+    document = {
+        "asset": {"version": "2.0", "generator": "vehicle-builder",
+                  "extras": {**(extras or {}), "format": "game", "paint": [int(c) for c in paint]}},
+        "extensionsUsed": ["KHR_materials_unlit"], "scene": 0, "scenes": [{"nodes": list(range(len(out_nodes)))}],
+        "nodes": out_nodes, "meshes": meshes, "materials": materials, "accessors": accessors, "bufferViews": views,
+        "buffers": [{"byteLength": len(blob)}],
+    }
+    text = json.dumps(document, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(blob)))
+        handle.write(struct.pack("<I4s", len(text), b"JSON") + text)
+        handle.write(struct.pack("<I4s", len(blob), b"BIN\0") + bytes(blob))
+
+
 def read_glb(path):
     """Return {node name: {translation, primitives: [{material, positions, indices}]}} for checks."""
     with open(path, "rb") as handle:
@@ -91,9 +136,10 @@ def read_glb(path):
     for node in document["nodes"]:
         parts = []
         for part in document["meshes"][node["mesh"]]["primitives"]:
+            positions = read(part["attributes"]["POSITION"])
+            indices = read(part["indices"]) if "indices" in part else np.arange(len(positions))
             parts.append({"material": document["materials"][part["material"]]["name"],
                           "colours": read(part["attributes"]["COLOR_0"]),
-                          "positions": read(part["attributes"]["POSITION"]),
-                          "indices": read(part["indices"]).reshape(-1, 3)})
+                          "positions": positions, "indices": indices.reshape(-1, 3)})
         nodes[node["name"]] = {"translation": node.get("translation", [0, 0, 0]), "primitives": parts}
     return nodes

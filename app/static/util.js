@@ -114,9 +114,51 @@ export const stepsNav = (items, current, pick) => h('nav', { class: 'steps', 'ar
 h('span', {}, h('b', {}, item.label), item.note ? h('small', {}, item.note) : null))));
 
 // How the 3D views draw; kept while the app is open, so every page shows meshes the same way.
-const drawing = { show: 'shaded', look: 'original', facets: false, light: { on: false, direction: 45, height: 35, power: 1, spin: false } };
+const drawing = { show: 'shaded', look: 'original', facets: false, light: { on: false, direction: 45, height: 35, power: 1, spin: false },
+  game: { hour: 13, colour: '', blink: 'off', plates: true } };
 const LOOK_NAMES = [['original', 'as it is'], ['clay', 'clay'], ['gloss', 'glossy paint'], ['zebra', 'zebra stripes'],
   ['checker', 'checker'], ['normals', 'direction colours'], ['faces', 'inside-out check']];
+
+// the game's CAR_COLORS
+const CAR_COLOURS = ['be2828', '2850aa', 'e6e6e8', '1e1e22', '96989e', 'd7be28', '287846', 'c86e28', '6e2882',
+  '5a96aa', '8c6446', 'aaaa78', 'de6c1c', '7a1426', '167e80', '68a6dc', '96c030', '6c308c', 'ccb892', '68482e', '162050',
+  '92ccb2', 'e86c62', '6e763a', 'be9c4c', '444852', 'da80aa', 'e8debe', 'f0be14', '145a36', '708eb0', '4c6e5c', '682a36',
+  '826c52', 'e2d4b2', '364456', '9eb1ae', '507088', '985234', '56623a'].map((hex) => `#${hex}`);
+
+// Controls of the game preview: time of day, car colour, blinkers and plates.
+function gameTools(changed) {
+  const clock = (hour) => `${String(Math.floor(hour)).padStart(2, '0')}:${String(Math.round((hour % 1) * 60)).padStart(2, '0')}`;
+  const time = h('input', { type: 'range', min: 0, max: 23.75, step: 0.25, value: drawing.game.hour });
+  const shown = h('span', { class: 'muted' }, clock(drawing.game.hour));
+  time.addEventListener('input', () => {
+    drawing.game.hour = Number(time.value);
+    shown.textContent = clock(drawing.game.hour);
+    changed();
+  });
+  const blink = h('select', {}, [['off', 'off'], ['left', 'left'], ['right', 'right'], ['both', 'both']].map(
+    ([key, label]) => h('option', { value: key }, label)));
+  blink.value = drawing.game.blink;
+  blink.addEventListener('change', () => { drawing.game.blink = blink.value; changed(); });
+  const plates = h('input', { type: 'checkbox', checked: drawing.game.plates });
+  plates.addEventListener('change', () => { drawing.game.plates = plates.checked; changed(); });
+  const swatches = h('div', { class: 'swatches' });
+  const pick = (colour) => {
+    drawing.game.colour = colour;
+    [...swatches.children].forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.colour === colour)));
+    changed();
+  };
+  for (const colour of ['', ...CAR_COLOURS]) {
+    swatches.append(h('button', { 'data-colour': colour, style: colour ? `background:${colour}` : '', 'aria-label': colour || 'own paint',
+      'aria-pressed': String(drawing.game.colour === colour), onclick: () => pick(colour) }, colour ? '' : 'own'));
+  }
+  return h('div', { class: 'game-tools' },
+    h('div', { class: 'row tight' }, h('strong', {}, 'As in the game'),
+      help("The game's car shading, sun and night by the hour, its number plates, lamp glows at night and blinkers. "
+        + 'Not shown: its optional surface textures, wear, dents and service liveries. Light moves the sun. '
+        + 'Surface "as it is" must be chosen.'),
+      h('label', {}, 'Time', time, shown), h('label', {}, 'Blinkers', blink), h('label', {}, plates, 'plates')),
+    h('div', { class: 'row tight' }, h('span', { class: 'muted' }, 'Car colour (the game picks one of these)')), swatches);
+}
 
 // View buttons, drawing style, surface and light of a 3D viewer. ahead: the axis the car's nose points along.
 // The returned element has apply(viewer), to be called on a newly made viewer.
@@ -142,11 +184,15 @@ export function viewerTools(viewer, ahead) {
     h('label', {}, 'Strength', slider('power', 0.2, 2, 0.1)), h('label', {}, spin, 'circle the car'));
   lampRow.hidden = !drawing.light.on;
 
+  const gameRow = gameTools(() => apply(viewer()));
+  gameRow.hidden = true;
+
   function apply(target) {
     if (!target) return;
     target.display(drawing.show);
     target.surface(drawing.look, drawing.facets);
     target.light(drawing.light);
+    target.game(drawing.game, (shown) => { gameRow.hidden = !shown; });
   }
   show.addEventListener('change', () => { drawing.show = show.value; apply(viewer()); });
   look.addEventListener('change', () => { drawing.look = look.value; apply(viewer()); });
@@ -171,7 +217,8 @@ export function viewerTools(viewer, ahead) {
         + 'Checker: equal squares for comparing sizes. Direction colours: which way surfaces face. '
         + 'Inside-out check: triangles seen from their back are red. Not used while painting detail.'),
       h('label', {}, facets, 'flat facets'), light),
-    lampRow);
+    lampRow,
+    gameRow);
   root.apply = apply;
   return root;
 }

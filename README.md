@@ -41,8 +41,9 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      the build puts its clean game wheels: drag them sideways, up or down, and drag the square for the radius; front
      and rear are separate. The dashed line and the red areas in 3D show what is cut off the body; its size, depth
      and whether everything below the hubs goes too are adjustable. The photographed half is mirrored to make the other one.
-   - **Outlines**: draw windows, screens, lamps, plates, bumpers, dark trim and door lines on side, front and rear
-     views with a metre grid. **Add** puts ready-made windows,\n     lamps, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
+   - **Outlines**: draw windows, screens, lamps, indicators, plates, bumpers, dark trim and door lines on side, front and rear
+     views with a metre grid. **Add** puts ready-made windows,
+     lamps, indicators, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
    - **Detail brush**: paint "more detail" or "less detail" on the mesh; both sides are painted together and the next
      build moves triangles accordingly.
@@ -54,11 +55,26 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      provenance file, `index.json` and `CREDITS.md` into the export folder (default `data/exports`). The app refuses
      to write anywhere inside `D:\GTA`.
 
-The exported GLB has nodes `body`, `wheel_fl`, `wheel_fr`, `wheel_rl`, `wheel_rr`, materials `paint`, `glass`, `trim`,
-and uses x forward, y up, z right, in metres.
-
 Source page, author and licence are recorded for every searched photo. Your own photos show "Licence unknown" until
 you fill the record in. Licence data comes from the search services; check the source page when it matters.
+
+## The game's car format
+
+Builds are made for [Skopje-242](https://github.com/mdimitri/Skopje-242): nodes `body`, `wheel_fl`, `wheel_fr`,
+`wheel_rl`, `wheel_rr`; materials `paint`, `glass`, `trim`, `headlight`, `taillight`, `indicator`; plain triangle lists;
+vertex colours with its daylight baked in, paint holding only the shade; x forward, y up, z right, in metres.
+
+- A **lamp** in the front view becomes the headlights, in the rear view the tail lights; an **indicator** (or a lamp in
+  the side view) is amber and is where the game blinks.
+- A **number plate** drawn 0.28 to 0.62 m wide and 5 to 20 cm high, at the front or rear, is where the game puts its
+  own plate. The build warns when it finds no plate or lamps.
+- The 3D view draws a build **as in the game**: its car shading, the sun and night by the hour, car colours, plates,
+  lamp glows and blinkers. Not drawn: its optional surface textures, wear, dents and service liveries, so it is close
+  rather than pixel for pixel. The code is a copy in `app/static/gamelook.js` and `app/lowpoly/game.py`; if the game's
+  car drawing changes, they have to follow.
+- To use a model, copy `<name>.glb` to the game's `assets/cars/` and add `"Vehicle name": {"key": "<name>"}` to
+  `assets/cars/index.json`. The app does not do this.
+- Builds made before this format cannot be read by the game and are not exported; build again.
 
 ## Status bar
 
@@ -157,7 +173,7 @@ venv\Scripts\python.exe -m unittest discover -s tests -t .
 One photo per vehicle (no multi-view). The shape model guesses the sides it cannot see, and the mirrored half is a copy,
 so anything one-sided (a fuel flap, an exhaust) appears on both. The camera fit uses only the outline, so it can
 confuse front and back on boxy shapes, and photo colours include whatever light and reflections the photo has. No textures: colour comes from the paint and the
-drawn parts. The export does not install anything into a game.
+drawn parts. The export does not install anything into the game.
 
 ## Licence note
 

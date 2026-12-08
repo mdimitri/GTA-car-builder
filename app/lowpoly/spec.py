@@ -11,6 +11,7 @@ KINDS = {  # kind: views it may be drawn in
     "window": ("side",),
     "screen": ("front", "rear"),
     "lamp": VIEWS,
+    "indicator": VIEWS,
     "plate": ("front", "rear"),
     "bumper": VIEWS,
     "trim": VIEWS,
@@ -22,13 +23,13 @@ MAX_SHAPES, MAX_POINTS = 120, 64
 
 # face labels in the built model
 PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE, ROOF = range(11)
-PRIORITY = ("bumper", "trim", "door_line", "plate", "lamp", "window", "screen")  # later wins
+PRIORITY = ("bumper", "trim", "door_line", "plate", "lamp", "indicator", "window", "screen")  # later wins
 
 
 def label_of(shape):
     if shape["kind"] == "lamp":
         return {"front": LAMP_FRONT, "rear": LAMP_REAR, "side": LAMP_SIDE}[shape["view"]]
-    return {"window": GLASS, "screen": GLASS, "bumper": BUMPER, "plate": PLATE, "trim": TRIM,
+    return {"indicator": LAMP_SIDE, "window": GLASS, "screen": GLASS, "bumper": BUMPER, "plate": PLATE, "trim": TRIM,
             "door_line": DOOR_LINE}[shape["kind"]]
 
 
