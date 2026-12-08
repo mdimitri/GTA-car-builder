@@ -1,5 +1,5 @@
 // Erase / restore editor for a cutout. Strokes are sent in image pixels and applied by the server.
-import { h, api, action } from './util.js';
+import { h, api, action, help } from './util.js';
 
 const load = (src) => new Promise((resolve, reject) => {
   const image = new Image();
@@ -123,7 +123,8 @@ export async function openEditor(photo, cutout, onSaved) {
       h('label', {}, 'Brush size', size),
       h('button', { onclick: closePolygon }, 'Close polygon'),
       h('button', { onclick: () => { if (draft) draft = null; else strokes.pop(); draw(); } }, 'Undo'),
-      h('label', {}, ghost, 'show photo')),
+      h('label', {}, ghost, 'show photo'),
+      help('Erase removes parts of the cutout, Restore brings them back. Brush paints freely; with Polygon click the corners, then "Close polygon".')),
     canvas,
     h('div', { class: 'row' },
       h('button', { class: 'primary', onclick: action(async () => { closePolygon(); await save([...cutout.ops, ...strokes]); }) }, 'Save edits'),

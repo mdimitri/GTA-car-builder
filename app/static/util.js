@@ -72,3 +72,54 @@ export const safeLink = (url, text) => (url && /^https?:\/\//i.test(url)
   ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text) : null);
 
 export const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : '');
+
+// ---------------------------------------------------------------- tooltips and form pieces
+
+// Any element with data-tip shows that text on hover or keyboard focus, always inside the window.
+const bubble = h('div', { id: 'tooltip', role: 'tooltip' });
+bubble.hidden = true;
+document.body.append(bubble);
+function showTip(event) {
+  const target = event.target.closest && event.target.closest('[data-tip]');
+  if (!target || !target.getAttribute('data-tip')) { bubble.hidden = true; return; }
+  bubble.textContent = target.getAttribute('data-tip');
+  bubble.hidden = false;
+  const at = target.getBoundingClientRect();
+  const left = Math.max(8, Math.min(at.left + at.width / 2 - bubble.offsetWidth / 2, window.innerWidth - bubble.offsetWidth - 8));
+  const above = at.top - bubble.offsetHeight - 8;
+  bubble.style.left = `${left}px`;
+  bubble.style.top = `${above > 8 ? above : at.bottom + 8}px`;
+}
+const hideTip = () => { bubble.hidden = true; };
+document.addEventListener('pointerover', showTip);
+document.addEventListener('focusin', showTip);
+for (const type of ['focusout', 'pointerdown', 'keydown']) document.addEventListener(type, hideTip);
+window.addEventListener('scroll', hideTip, true);
+window.addEventListener('hashchange', hideTip);
+
+// A small "?" that explains the thing next to it.
+export const help = (text) => (text ? h('span', { class: 'help', tabindex: 0, 'data-tip': text, 'aria-label': text }, '?') : null);
+
+// A labelled control with its explanation.
+export const field = (label, control, tipText) => h('div', { class: 'field' },
+  h('div', { class: 'field-label' }, h('span', {}, label), help(tipText)), control);
+
+// The numbered steps of a page. items: { key, label, note, done, disabled }.
+export const stepsNav = (items, current, pick) => h('nav', { class: 'steps', 'aria-label': 'Steps' }, items.map((item, i) => h('button', {
+  class: `step${item.key === current ? ' current' : ''}${item.done ? ' done' : ''}`,
+  disabled: item.disabled,
+  'aria-current': item.key === current ? 'step' : null,
+  onclick: () => pick(item.key),
+}, h('span', { class: 'step-number' }, item.done ? '✓' : String(i + 1)),
+h('span', {}, h('b', {}, item.label), item.note ? h('small', {}, item.note) : null))));
+
+// View buttons and wireframe switch for a 3D viewer. ahead: the axis the car's nose points along.
+export function viewerTools(viewer, ahead) {
+  const wire = h('input', { type: 'checkbox' });
+  wire.addEventListener('change', () => viewer() && viewer().wireframe(wire.checked));
+  return h('div', { class: 'row tight viewer-tools' },
+    [['iso', '3/4'], ['front', 'Front'], ['side', 'Side'], ['rear', 'Rear'], ['top', 'Top']].map(([key, label]) => h('button', {
+      class: 'small', onclick: () => viewer() && viewer().look(key, ahead) }, label)),
+    h('label', {}, wire, 'wireframe'),
+    help('Drag to turn, mouse wheel to zoom, right button to move.'));
+}

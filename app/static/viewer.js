@@ -18,6 +18,7 @@ export function createViewer(container) {
   let model = null;
   let alive = true;
   let request = 0;
+  let wired = false;
 
   function clear() {
     if (!model) return;
@@ -229,6 +230,7 @@ export function createViewer(container) {
           node.material = material;
         }
       });
+      model.traverse((node) => { if (node.isMesh) node.material.wireframe = wired; });
       scene.add(model);
       frame(model, key, fit);
     },
@@ -270,7 +272,25 @@ export function createViewer(container) {
         },
       };
     },
-    wireframe(on) { material.wireframe = on; },
+    wireframe(on) {
+      wired = on;
+      material.wireframe = on;
+      if (model) model.traverse((node) => { if (node.isMesh) node.material.wireframe = on; });
+    },
+    // A standard view at the present distance. ahead: "x" for game models, "z" for shape meshes.
+    look(name, ahead = 'x') {
+      const front = ahead === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      const up = new THREE.Vector3(0, 1, 0);
+      const right = new THREE.Vector3().crossVectors(front, up);
+      const way = {
+        front: front.clone(), rear: front.clone().negate(), side: right.clone(),
+        top: up.clone().addScaledVector(front, -0.001),
+        iso: front.clone().add(right).addScaledVector(up, 0.5),
+      }[name];
+      const distance = camera.position.distanceTo(controls.target);
+      camera.position.copy(way.normalize().multiplyScalar(distance).add(controls.target));
+      controls.update();
+    },
     dispose() {
       stopPainting();
       alive = false;

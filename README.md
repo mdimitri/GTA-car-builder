@@ -13,6 +13,10 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
 
 ## Use
 
+A vehicle page has three numbered steps (photo and cutout, shape, game model) and a game model has four (size and
+wheels, outlines, detail brush, build and export). A tick marks a step that has something in it. Hover a **?** for what
+a control does. The 3D views have buttons for the 3/4, front, side, rear and top view and a wireframe switch.
+
 1. Add photos, any of:
    - drop one or several images on the page, or choose them;
    - drop or choose a folder of images;
@@ -26,7 +30,8 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
 4. While it runs, coarse previews of the shape appear in the 3D view. Afterwards look at the mesh, download the GLB,
    read the run manifest. **Job history** lists every job.
 5. **Make game model** on a finished job:
-   - **Size and wheels**: type length, width, height and wheel size. Swap front and back or the kept half if needed;
+   - **Size and wheels**: type length, width, height and wheel size. If the side view shows the
+     front or the back of the car, use **Turn the mesh** (0, 90, 180 or 270 degrees); choose the kept half if needed;
      drag the wheel circles onto the wheels. The photographed half is mirrored to make the other one.
    - **Outlines**: draw windows, screens, lamps, plates, bumpers, dark trim and door lines on side, front and rear
      views with a metre grid. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
@@ -35,7 +40,7 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
      build moves triangles accordingly.
    - **Build and export**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
      pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, limits on the longest triangle edge and sharpest corner (off at 0), shading,
-     denoising and panel flattening (both off at 0, the default) and are saved per model. **Build variation** builds
+     denoising and panel flattening (both off at 0, the default) each also takes an exact number, and all are saved per model. **Build variation** builds
      again with slightly changed settings; every build is kept and compared in a table. An error heat map shows the
      distance to the prepared mesh in mm. **Take colours from the photo** suggests paint, roof and trim colour. **Export** writes `<name>/<name>.glb`, a preview, a
      provenance file, `index.json` and `CREDITS.md` into the export folder (default `data/exports`). The app refuses

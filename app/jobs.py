@@ -76,7 +76,7 @@ def latest_preview(job_dir):
 def git_state():
     def git(*args):
         try:
-            return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True,
+            return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, encoding="utf-8", errors="replace",
                                   timeout=20).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             return ""

@@ -1,10 +1,16 @@
 // The game model page: size and wheels, outlines, detail brush, build and export.
-import { h, api, action, toast, when } from './util.js';
+import { h, api, action, toast, when, help, field, stepsNav, viewerTools } from './util.js';
 import { s, stage } from './draw.js';
 import { outlineEditor } from './outlines.js';
 
 const DIMS = [['length', 'Length (m)'], ['width', 'Width without door mirrors (m)'], ['height', 'Height (m)'],
   ['wheel_radius', 'Wheel radius (m)'], ['wheel_width', 'Wheel width (m)']];
+const DIM_TIPS = {
+  length: 'Bumper to bumper.', width: 'The body only; door mirrors are not counted.', height: 'Ground to roof.',
+  wheel_radius: 'Half the diameter of the tyre.', wheel_width: 'Width of the tyre.',
+};
+const TURNS = [[0, 'as it is'], [90, 'turn 90° (the side view shows the nose or tail)'], [180, 'turn 180° (the nose points left)'],
+  [270, 'turn 270° (the other quarter turn)']];
 const WHEELS = [['front_x', 'Front axle (m ahead of centre)'], ['rear_x', 'Rear axle (negative = behind)'],
   ['z', 'Wheel centre from the middle (m)'], ['radius', 'Radius (m)'], ['width', 'Width (m)']];
 // the colour stops of the heat map, as in app/lowpoly/error.py
@@ -27,9 +33,10 @@ export async function modelPage(id, { show, onCleanup, current }) {
   const viewerTitle = h('h2', {}, '3D view');
   const legend = h('div', { class: 'legend' });
   legend.hidden = true;
-  const viewerPanel = h('div', { class: 'panel' }, viewerTitle, viewerBox, legend);
+  const viewerPanel = h('div', { class: 'panel' }, viewerTitle, viewerBox, legend, viewerTools(() => viewer, 'x'));
   const body = h('div', {});
-  const tabs = h('div', { class: 'row tabs' });
+  const tabs = h('div', {});
+  const layout = h('div', {}, body, h('div', { class: 'sticky' }, viewerPanel));
   onCleanup(() => { if (viewer) viewer.dispose(); if (editor) editor.flush(); });
 
   const reload = async () => { model = { ...(await api(`models/${id}`)), stamp: model.stamp }; };
@@ -62,7 +69,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
   // ------------------------------------------------ size and wheels
   function sizeTab() {
     const dims = Object.fromEntries(DIMS.map(([key]) => [key, h('input', { type: 'number', step: 0.01, value: model.align.dims[key] })]));
-    const flip = h('input', { type: 'checkbox', checked: model.align.front_flip });
+    const turn = h('select', {}, TURNS.map(([value, label]) => h('option', { value }, label)));
+    turn.value = ((model.align.turn || 0) + (model.align.front_flip ? 180 : 0)) % 360;
     const side = h('select', {}, h('option', { value: 1 }, 'right half'), h('option', { value: -1 }, 'left half'));
     side.value = model.align.side;
     const fit = h('select', {}, h('option', { value: 'box' }, 'stretch to all three sizes'), h('option', { value: 'length' }, 'keep proportions, match length'));
@@ -73,7 +81,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
       try {
         model = await api(`models/${id}/align`, { method: 'PUT', json: {
           dims: Object.fromEntries(DIMS.map(([key]) => [key, Number(dims[key].value)])),
-          front_flip: flip.checked, side: Number(side.value), fit: fit.value } });
+          front_flip: false, turn: Number(turn.value), side: Number(side.value), fit: fit.value } });
         model.stamp = Date.now();
         editor = null;
         render();
@@ -93,7 +101,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         return [circle, hub];
       }));
       WHEELS.forEach(([key]) => { if (document.activeElement !== inputs[key]) inputs[key].value = Number(model.wheels[key].toFixed(3)); });
-      if (viewer) viewer.guides({ dims: model.align.dims, wheels: model.wheels });
+      if (viewer && tab === 'size') viewer.guides({ dims: model.align.dims, wheels: model.wheels });
     }
     async function saveWheels(previous) {
       try {
@@ -132,19 +140,19 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const info = model.info;
     body.replaceChildren(
       h('div', { class: 'panel' }, h('h2', {}, 'Size and orientation'),
-        h('p', { class: 'muted' }, 'Type the real measurements of the vehicle. If its nose points left in the side view below, tick the swap box. The kept half is mirrored to make the other one, so choose the half your photo showed.'),
-        h('div', { class: 'form' },
-          DIMS.map(([key, label]) => [h('span', {}, label), h('span', {}, dims[key])]),
-          h('span', {}, 'Front and back are swapped'), h('span', {}, flip),
-          h('span', {}, 'Half to keep'), h('span', {}, side),
-          h('span', {}, 'Fit'), h('span', {}, fit)),
-        h('p', {}, apply),
+        h('p', { class: 'muted' }, 'Type the real measurements. The side view under "Wheels" must show the car from its side, nose to the right.'),
+        h('div', { class: 'fields' },
+          DIMS.map(([key, label]) => field(label, dims[key], DIM_TIPS[key])),
+          field('Turn the mesh', turn, 'Seen from above. Use it if the side view shows the front or back of the car, or the nose points left.'),
+          field('Half to keep', side, 'One half is mirrored to make the other. Choose the half your photo showed.'),
+          field('Fit', fit, 'Stretch matches all three sizes. Keep proportions only matches the length, so width and height follow the mesh.')),
+        h('div', { class: 'row actions' }, apply),
         h('div', { class: 'muted' }, `Now ${info.extents[0]} × ${info.extents[2]} × ${info.extents[1]} m (L × W × H); `
           + `straightened by ${info.yaw_degrees}° and ${info.shift_mm} mm.`)),
-      h('div', { class: 'panel' }, h('h2', {}, 'Wheels'),
-        h('p', { class: 'muted' }, 'Drag the red circles onto the wheels in the picture (right side view), or type the values.'),
+      h('div', { class: 'panel' }, h('h2', {}, 'Wheels ', help('Drag the red circles onto the wheels in the picture, or type the values.')),
         canvas.svg,
-        h('div', { class: 'form' }, WHEELS.map(([key, label]) => [h('span', {}, label), h('span', {}, inputs[key])]))));
+        h('div', { class: 'fields' }, WHEELS.map(([key, label]) => field(label, inputs[key])))),
+      nextButton('outlines', 'Next: draw the outlines →'));
     drawWheels();
     requestAnimationFrame(drawWheels);
     showPrepared();
@@ -152,20 +160,25 @@ export async function modelPage(id, { show, onCleanup, current }) {
 
   // ------------------------------------------------ outlines
   function outlinesTab() {
-    editor = editor || outlineEditor(model, (spec) => { model.spec = spec; });
-    body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Windows, lamps, bumpers and lines'), editor.root));
+    editor = editor || outlineEditor(model, (spec) => { model.spec = spec; drawSteps(); });
+    body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Windows, lamps, bumpers and lines'), editor.root),
+      nextButton('detail', 'Next: paint where detail matters →'));
     requestAnimationFrame(editor.redraw);
     showPrepared();
   }
 
   // ------------------------------------------------ detail brush
+  // A range with a box for the exact value; both stay in step and either can be used.
   const slider = (min, max, step, value, unit) => {
     const input = h('input', { type: 'range', min, max, step, value });
-    const out = h('span', { class: 'value' });
-    const write = () => { out.textContent = `${Number(input.value)} ${unit}`; };
-    input.addEventListener('input', write);
-    write();
-    return { input, root: h('span', { class: 'slider' }, input, out) };
+    const exact = h('input', { type: 'number', class: 'exact', min, max, step, value });
+    input.addEventListener('input', () => { exact.value = Number(input.value); });
+    exact.addEventListener('change', () => {
+      input.value = exact.value === '' ? input.value : exact.value; // the range keeps it inside its limits
+      exact.value = Number(input.value);
+      input.dispatchEvent(new Event('change'));
+    });
+    return { input, root: h('span', { class: 'slider' }, input, exact, h('span', { class: 'unit' }, unit)) };
   };
   const brush = { mode: 'more', radius: null, strength: null };
 
@@ -183,8 +196,10 @@ export async function modelPage(id, { show, onCleanup, current }) {
     body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Where the triangles should go'),
       h('p', { class: 'muted' }, 'Paint on the 3D view below: left button paints, right button turns, wheel zooms. Both sides are painted together. '
         + 'The next build spends more triangles on red areas and fewer on blue ones; "Detail brush effect" in the build settings sets how much.'),
-      h('div', { class: 'row' }, modes, h('label', {}, 'Radius', brush.radius.root), h('label', {}, 'Strength', brush.strength.root), wipe, status),
-      model.painting_outdated ? h('div', { class: 'warn' }, 'Earlier painting belongs to another size or orientation and is not used.') : null));
+      h('div', { class: 'row' }, modes, wipe, status),
+      h('div', { class: 'row' }, h('label', {}, 'Radius', brush.radius.root), h('label', {}, 'Strength', brush.strength.root)),
+      model.painting_outdated ? h('div', { class: 'warn' }, 'Earlier painting belongs to another size or orientation and is not used.') : null),
+      nextButton('build', 'Next: build the model →'));
     viewerTitle.textContent = 'Detail brush on the prepared mesh';
     shownUrl = '';
     (async () => {
@@ -205,6 +220,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
               status.textContent = `Saved: ${count(snapshot)}`;
               model.painted_vertices = snapshot.filter((w) => w).length;
               model.painting_outdated = false;
+              drawSteps();
             } catch (error) {
               status.textContent = 'Not saved.';
               toast(`Could not save the painting: ${error.message}`, true);
@@ -264,7 +280,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         });
       });
       if (!groups.has(p.group)) groups.set(p.group, []);
-      groups.get(p.group).push(h('span', { title: p.help }, p.label), h('span', { title: p.help }, control.root,
+      groups.get(p.group).push(h('span', {}, p.label, ' ', help(p.help)), h('span', {}, control.root,
         h('span', { class: 'muted default' }, `default ${model.build_defaults[p.name]}`)));
     }
     const reset = h('button', { onclick: action(async () => {
@@ -272,11 +288,16 @@ export async function modelPage(id, { show, onCleanup, current }) {
       model = { ...(await api(`models/${id}/settings`, { method: 'PUT', json: { reset_build: true } })), stamp: model.stamp };
       refresh();
     }) }, 'Reset to defaults');
-    const details = h('details', { class: 'panel' }, h('summary', {}, 'Build settings (hover a name to see what it does)'),
-      [...groups].map(([name, rows]) => [h('h2', { class: 'group' }, name), h('div', { class: 'form wide' }, rows)]),
-      h('div', { class: 'row' }, reset, note));
+    const details = h('details', { class: 'panel' }, h('summary', {}, 'Build settings'),
+      [...groups].map(([name, rows], i) => {
+        const group = h('details', { class: 'group' }, h('summary', {}, name), h('div', { class: 'form wide' }, rows));
+        group.open = sliderPanel.groups?.[name] ?? i === 0;
+        group.addEventListener('toggle', () => { sliderPanel.groups = { ...sliderPanel.groups, [name]: group.open }; });
+        return group;
+      }),
+      h('div', { class: 'row actions' }, reset, note));
     details.open = sliderPanel.open !== false;
-    details.addEventListener('toggle', () => { sliderPanel.open = details.open; });
+    details.addEventListener('toggle', (event) => { if (event.target === details) sliderPanel.open = details.open; });
     return details;
   }
 
@@ -325,7 +346,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
         throw error;
       }
     }) }, 'Take colours from the photo');
-    return h('div', { class: 'panel' }, h('div', { class: 'row' }, rows, detect), found);
+    return h('div', { class: 'panel' }, h('h2', {}, 'Colours ', help('Tick a box to give the roof or the trim its own colour. '
+      + '"Take colours from the photo" only suggests; press Use to keep one.')), h('div', { class: 'row' }, rows), h('div', { class: 'row actions' }, detect), found);
   }
 
   function changedSettings(build) {
@@ -353,6 +375,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
   }
 
   function buildTab(chosen = null) {
+    drawSteps();
     const build = chosen || model.builds[0] || null;
     const amount = h('input', { type: 'number', value: settings.vary_build, min: 0, max: 0.5, step: 0.05 });
     const run = (button, label, extra) => action(async () => {
@@ -394,12 +417,13 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const map = h('input', { type: 'checkbox', checked: heat });
     map.addEventListener('change', () => { heat = map.checked; showBuild(build); });
 
+    button.classList.add('big');
     body.replaceChildren(...[
-      colourPanel(),
-      sliderPanel(() => buildTab(build)),
-      h('div', { class: 'panel row' }, button, vary, h('label', { title: 'Share by which the settings may move' }, 'by up to ±', amount),
+      h('div', { class: 'panel row' }, button, vary, h('label', {}, '±', amount), help('Build variation moves the surface settings by up to this share.'),
         model.painted_vertices ? h('span', { class: 'muted' }, `uses ${model.painted_vertices} painted vertices`) : null,
         model.spec.shapes.length ? null : h('span', { class: 'warn' }, 'No outlines drawn: the model will be all paint.')),
+      colourPanel(),
+      sliderPanel(() => buildTab(build)),
       build ? h('div', { class: 'panel' }, h('h2', {}, `Build ${build.id}`),
         h('img', { class: 'preview', src: `/api/builds/${build.id}/preview.jpg`, alt: 'two views of the built model' }),
         reportBlock(build),
@@ -415,25 +439,40 @@ export async function modelPage(id, { show, onCleanup, current }) {
     else showPrepared();
   }
 
+  const go = action(async (key) => {
+    if (editor) await editor.flush();
+    await savingPaint;
+    tab = key;
+    render();
+    window.scrollTo(0, 0);
+  });
+  function nextButton(key, label) {
+    return h('div', { class: 'row next' }, h('button', { class: 'primary', onclick: () => go(key) }, label));
+  }
+
   function render() {
-    const names = [['size', '1. Size and wheels'], ['outlines', '2. Outlines'], ['detail', '3. Detail brush'], ['build', '4. Build and export']];
-    tabs.replaceChildren(...names.map(([key, label]) => h('button', {
-      class: key === tab ? 'on' : '',
-      onclick: action(async () => {
-        if (editor) await editor.flush();
-        await savingPaint;
-        tab = key;
-        render();
-      }),
-    }, label)));
+    drawSteps();
+    // size and build: controls beside the 3D view; outlines and brush need the whole width
+    layout.className = tab === 'size' || tab === 'build' ? 'split' : `stacked ${tab}`;
     legend.hidden = true;
     ({ size: sizeTab, outlines: outlinesTab, detail: detailTab, build: () => buildTab() })[tab]();
   }
 
+  function drawSteps() {
+    const count = model.spec.shapes.length;
+    tabs.replaceChildren(stepsNav([
+      { key: 'size', label: 'Size and wheels', note: `${model.align.dims.length} m long` },
+      { key: 'outlines', label: 'Outlines', note: count ? `${count} shape(s)` : 'none yet', done: count > 0 },
+      { key: 'detail', label: 'Detail brush', note: model.painted_vertices ? 'painted' : 'optional', done: model.painted_vertices > 0 },
+      { key: 'build', label: 'Build and export', note: model.builds.length ? `${model.builds.length} build(s)` : 'not built', done: model.builds.length > 0 },
+    ], tab, go));
+  }
+
   show(
-    h('div', { class: 'row' }, h('h1', {}, `Game model: ${model.vehicle_name}`),
-      h('a', { href: `#/vehicle/${model.vehicle_id}` }, 'vehicle'), h('a', { href: `#/job/${model.job_id}` }, 'shape job'),
+    h('div', { class: 'row page-head' }, h('a', { class: 'back', href: `#/vehicle/${model.vehicle_id}` }, '← vehicle'),
+      h('h1', {}, `Game model: ${model.vehicle_name}`),
+      h('a', { class: 'push', href: `#/job/${model.job_id}` }, 'shape job'),
       h('a', { href: `#/logs?file=jobs/model-${id}.log` }, 'log')),
-    tabs, body, viewerPanel);
+    tabs, layout);
   render();
 }

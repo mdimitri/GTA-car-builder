@@ -126,7 +126,7 @@ def align_mesh(v, request):
     from . import align
 
     dims = request["dims"]
-    v = align.to_game(v, request["front_flip"])
+    v = align.to_game(v, request["front_flip"], request.get("turn", 0))
     v = align.scale_to(v, dims["length"], dims["width"], dims["height"], request["fit"])
     yaw, dz = align.mirror_fit(v)
     v = align.turn(v, yaw, dz)
@@ -272,7 +272,7 @@ def score_mesh(folder, request):
     flat[~pixels] = (flat[~pixels] * 0.35 + 165).astype(np.uint8)  # the removed background, faded
     Image.fromarray(camera.overlay(flat, mask)).save(folder / "overlay.jpg", quality=88)
     say("Scoring: mirror symmetry and wheel shape", 0.92)
-    parts = score.residuals(reduce_faces(v, f, VIEW_FACES)[0], request["dims"])
+    parts = score.residuals(reduce_faces(v, f, VIEW_FACES)[0], request["dims"], request.get("turn", 0))
     total = score.total(fitted["iou"], parts["mirror_mm"], parts["wheel_mm"])
     step(f"score {total}: IoU {fitted['iou']}, mirror residual {parts['mirror_mm']} mm, "
          f"wheel residual {parts['wheel_mm']} mm", t)

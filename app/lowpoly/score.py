@@ -29,9 +29,9 @@ def wheel_residual(v, wheels):
     return float(np.sqrt(np.mean(np.square(errors))) * 1000)
 
 
-def residuals(vertices, dims):
+def residuals(vertices, dims, turn=0):
     """Mirror and wheel residuals (mm at the given real size) of a shape mesh in the model's own frame."""
-    v = align.scale_to(align.to_game(vertices), dims["length"], dims["width"], dims["height"], "box")
+    v = align.scale_to(align.to_game(vertices, turn=turn), dims["length"], dims["width"], dims["height"], "box")
     yaw, dz, mirror = align.mirror_fit(v, with_error=True)
     v = align.turn(v, yaw, dz)
     v[:, 0] -= (v[:, 0].min() + v[:, 0].max()) / 2

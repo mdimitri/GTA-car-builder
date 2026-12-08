@@ -1,4 +1,4 @@
-import { h, api, action, toast, safeLink, when, report } from './util.js';
+import { h, api, action, toast, safeLink, when, report, help, field, stepsNav, viewerTools } from './util.js';
 import { openEditor } from './editor.js';
 import { modelPage } from './model.js';
 import { startStatus } from './status.js';
@@ -69,20 +69,21 @@ function scoreCell(job, refresh) {
     run);
 }
 
-function jobButtons(job, refresh, view) {
+function jobButtons(job, refresh, view, existing = null) {
   const post = (path, json) => action(async () => { await api(path, { method: 'POST', json }); await refresh(); });
-  return h('div', { class: 'row' },
-    job.state === 'succeeded' && view ? h('button', { onclick: () => view(job) }, 'View 3D') : null,
+  return h('div', { class: 'row actions' },
     job.state === 'succeeded' ? h('button', { class: 'primary', onclick: action(async () => {
-      toast('Preparing the mesh; this takes about 20 seconds the first time.');
-      const model = await api('models', { method: 'POST', json: { job_id: job.id } });
+      if (!existing) toast('Preparing the mesh; this takes about 20 seconds the first time.');
+      const model = existing || await api('models', { method: 'POST', json: { job_id: job.id } });
       location.hash = `#/model/${model.id}`;
-    }) }, 'Make game model') : null,
+    }) }, existing ? 'Open game model →' : 'Make game model →') : null,
+    job.state === 'succeeded' && view ? h('button', { onclick: () => view(job) }, 'View 3D') : null,
     ['queued', 'running'].includes(job.state) ? h('button', { onclick: post(`jobs/${job.id}/cancel`) }, 'Cancel') : null,
     ['failed', 'cancelled'].includes(job.state) ? h('button', { onclick: post(`jobs/${job.id}/retry`) }, 'Retry') : null,
-    h('button', { onclick: post('jobs', { cutout_id: job.cutout_id, steps: job.params.steps, octree: job.params.octree,
-      guidance: job.params.guidance, decoder: job.params.decoder, random_seed: true }) }, 'Re-roll seed'),
-    h('button', { title: 'New seed, with steps and guidance moved a little', onclick: action(async () => {
+    h('button', { 'data-tip': 'Same settings, new random seed', onclick: post('jobs', { cutout_id: job.cutout_id,
+      steps: job.params.steps, octree: job.params.octree, guidance: job.params.guidance, decoder: job.params.decoder,
+      random_seed: true }) }, 'Re-roll seed'),
+    h('button', { 'data-tip': 'New seed, with steps and guidance moved a little', onclick: action(async () => {
       const json = {};
       if (vary.steps !== null) json.steps_range = vary.steps;
       if (vary.guidance !== null) json.guidance_range = vary.guidance;
@@ -94,16 +95,15 @@ function jobButtons(job, refresh, view) {
     h('a', { href: `#/logs?file=jobs/job-${job.id}.log` }, 'log'));
 }
 
-// The viewer is loaded only when first needed.
-function viewerPanel() {
+// The viewer is loaded only when first needed. With a placeholder the panel is there from the start.
+function viewerPanel(placeholder = '') {
   const title = h('h2', {}, '3D view');
   const box = h('div', { class: 'viewer' });
   const links = h('div', { class: 'row' });
-  const wire = h('input', { type: 'checkbox' });
-  const panel = h('div', { class: 'panel' }, title, box, h('div', { class: 'row' }, h('label', {}, wire, 'wireframe'), links));
-  panel.hidden = true;
+  const empty = h('p', { class: 'muted' }, placeholder);
   let viewer = null;
-  wire.addEventListener('change', () => viewer && viewer.wireframe(wire.checked));
+  const panel = h('div', { class: 'panel' }, title, empty, box, viewerTools(() => viewer, 'z'), links);
+  panel.hidden = !placeholder;
   const mine = generation;
   cleanup.push(() => viewer && viewer.dispose());
   return {
@@ -115,14 +115,16 @@ function viewerPanel() {
       if (key === this.previewed) return;
       this.previewed = key;
       panel.hidden = false;
+      empty.hidden = true;
       title.textContent = `Live preview, job ${job.id}: ${job.preview.label} (coarse)`;
       links.replaceChildren();
       await this.load(`/api/jobs/${job.id}/preview.glb?n=${job.preview.number}`, job.id, true);
     },
     async view(job) {
       panel.hidden = false;
+      empty.hidden = true;
       this.shown = job.id;
-      title.textContent = `3D view: job ${job.id}, seed ${job.params.seed}`;
+      title.textContent = `Mesh #${job.id}, seed ${job.params.seed}`;
       links.replaceChildren(
         h('a', { href: `/api/jobs/${job.id}/model.glb` }, 'Download GLB'),
         h('a', { href: `/api/jobs/${job.id}/manifest.json`, target: '_blank' }, 'Run manifest'));
@@ -233,18 +235,21 @@ function dropZone({ vehicleId, done }) {
 async function homePage() {
   const vehicles = await api('vehicles');
   const query = h('input', { placeholder: 'Make and model of a car', size: 36, maxlength: 200 });
+  const add = h('div', { class: 'cols' },
+    h('div', { class: 'panel' }, h('h2', {}, 'Add your own photos ', help('Photos you add have no licence record until you fill one in.')),
+      dropZone({ done: (ids) => (ids.length === 1 ? (location.hash = `#/vehicle/${ids[0]}`) : route()) })),
+    h('form', { class: 'panel', onsubmit: (e) => { e.preventDefault(); location.hash = `#/search?q=${encodeURIComponent(query.value)}`; } },
+      h('h2', {}, 'Or find free photos ', help('Wikimedia Commons and Openverse, free licences only.')),
+      h('div', { class: 'row' }, query, h('button', { class: 'primary' }, 'Search'))));
   show(
-    h('div', { class: 'panel' }, h('h2', {}, 'Add your own photos'),
-      dropZone({ done: (ids) => (ids.length === 1 ? (location.hash = `#/vehicle/${ids[0]}`) : route()) }),
-      h('p', { class: 'muted' }, 'Photos you add have no licence record until you fill one in.')),
-    h('form', { class: 'panel row', onsubmit: (e) => { e.preventDefault(); location.hash = `#/search?q=${encodeURIComponent(query.value)}`; } },
-      h('h2', {}, 'Or find free photos'), query, h('button', { class: 'primary' }, 'Search')),
-    h('h1', {}, 'Vehicles'),
+    h('p', { class: 'intro' }, 'Photo → cutout → 3D shape → size, outlines and detail → low-poly game model.'),
+    vehicles.length ? h('h1', {}, 'Vehicles') : null,
     vehicles.length ? h('div', { class: 'grid' }, vehicles.map((v) => h('a', { class: 'tile', href: `#/vehicle/${v.id}` },
       v.cover ? h('img', { src: `/api/photos/${v.cover}/image?kind=thumb`, alt: '' }) : h('img', { alt: '' }),
       h('div', { class: 'info' }, h('b', {}, v.name), h('div', { class: 'muted' },
-        `${v.photos} photo(s) · ${v.meshes} mesh(es)${v.active ? ` · ${v.active} in queue` : ''}`)))))
-      : h('p', { class: 'muted' }, 'None yet.'));
+        `${v.photos} photo(s) · ${v.meshes} mesh(es)${v.active ? ` · ${v.active} in queue` : ''}`))))) : null,
+    h('h1', {}, vehicles.length ? 'New vehicle' : 'Start your first vehicle'),
+    add);
 }
 
 // ---------------------------------------------------------------- search
@@ -340,77 +345,107 @@ async function searchPage(params) {
 
 // ---------------------------------------------------------------- vehicle
 
+const TIPS = {
+  rembg: 'Which neural network removes the background. isnet-general-use is a good first choice; try another if parts of the car are lost.',
+  fill: 'Treat holes inside the car (see-through windows) as part of it, so the shape gets solid glass.',
+  seed: 'The random start of the shape. The same cutout and settings with another seed give another guess at the unseen parts.',
+  steps: 'Diffusion steps. More takes longer and can be cleaner; 50 is the usual value.',
+  guidance: 'How closely the shape follows the photo. 5 is usual; higher follows more strictly and can look harsher.',
+  grid: 'Resolution of the mesh grid. 384 or more keeps small features; higher needs more time and memory.',
+  decoder: 'How the volume is turned into a surface. FlashVDM is much faster; Standard is the original. Compare them on your car.',
+  vary: '"Vary" on a mesh queues a new one with a new seed and with steps and guidance moved within these ranges.',
+};
+const chosenTab = new Map(); // vehicle id -> the tab last looked at
+
 async function vehiclePage(id) {
   const vehicle = await api(`vehicles/${id}`);
   const { settings, rembg_models: models, octree_choices: octrees, decoder_choices: decoders } = await api('settings');
-  const viewer = viewerPanel();
+  let gameModels = await api(`vehicles/${id}/models`);
+  const viewer = viewerPanel('Pick a finished mesh to look at it here.');
   const jobsBox = h('div', {});
+  const stepBar = h('div', {});
+  const body = h('div', {});
+  const cutouts = new Map(vehicle.photos.map((p) => [p.id, p.cutouts[0] || null]));
+  let jobs = vehicle.jobs;
+  let tab = chosenTab.get(id) || (jobs.length ? 'shape' : 'photos');
+  let source = null; // the photo a new shape is made from
   let known = '';
   let drawn = '';
+
+  // the generation fields keep their values while the tabs are switched
+  const seed = h('input', { type: 'number', value: settings.seed, min: 0, max: 4294967295 });
+  const steps = h('input', { type: 'number', value: settings.steps, min: 1, max: 200 });
+  const octree = h('select', {}, octrees.map((o) => h('option', { value: o }, o)));
+  octree.value = settings.octree;
+  const guidance = h('input', { type: 'number', value: settings.guidance, min: 1, max: 20, step: 0.1 });
+  const decoder = h('select', {}, decoders.map((d) => h('option', { value: d }, DECODERS[d])));
+  decoder.value = settings.decoder;
   const stepsRange = h('input', { type: 'number', min: 0, max: 50, value: vary.steps ?? settings.vary_steps });
   const guidanceRange = h('input', { type: 'number', min: 0, max: 5, step: 0.1, value: vary.guidance ?? settings.vary_guidance });
   stepsRange.addEventListener('change', () => { vary.steps = Number(stepsRange.value); });
   guidanceRange.addEventListener('change', () => { vary.guidance = Number(guidanceRange.value); });
 
-  async function refreshJobs(jobs) {
-    jobs = jobs || (await api(`vehicles/${id}`)).jobs;
-    // redraw only on a change, so that pictures do not flicker and buttons stay put
-    const now = JSON.stringify(jobs);
-    if (now !== drawn || jobs.some((j) => j.state === 'running')) {
-      drawn = now;
-      jobsBox.replaceChildren(jobs.length ? h('table', {},
-        h('tr', {}, ['Job', 'Settings', 'Mesh quality (best first)', 'Status', ''].map((t) => h('th', {}, t))),
-        jobs.map((job) => h('tr', {}, h('td', {}, `#${job.id}`), h('td', {}, summary(job)),
-          h('td', {}, scoreCell(job, () => refreshJobs())),
-          h('td', {}, jobStatus(job)), h('td', {}, jobButtons(job, () => refreshJobs(), (j) => viewer.view(j))))))
-        : h('p', { class: 'muted' }, 'No shape jobs yet.'));
-    }
-    const live = jobs.find((j) => j.preview);
-    if (live) viewer.preview(live);
-    const done = jobs.filter((j) => j.state === 'succeeded');
-    const key = done.map((j) => j.id).sort().join();
-    if (key !== known && done.length) viewer.view(done[0]);
-    known = key;
+  const done = () => jobs.filter((j) => j.state === 'succeeded');
+
+  async function openModel() {
+    if (gameModels.length) { location.hash = `#/model/${gameModels[0].id}`; return; }
+    const best = done()[0];
+    if (!best) { toast('Generate a shape first; the game model is made from a finished mesh.'); return; }
+    toast('Preparing the best mesh; this takes about 20 seconds.');
+    const model = await api('models', { method: 'POST', json: { job_id: best.id } });
+    location.hash = `#/model/${model.id}`;
   }
 
+  function drawSteps() {
+    stepBar.replaceChildren(stepsNav([
+      { key: 'photos', label: 'Photo and cutout', note: `${vehicle.photos.length} photo(s)`, done: [...cutouts.values()].some(Boolean) },
+      { key: 'shape', label: 'Shape', note: `${done().length} finished mesh(es)`, done: done().length > 0 },
+      { key: 'model', label: 'Game model', note: gameModels.length ? 'open it' : (done().length ? 'make it from the best mesh' : 'needs a mesh'),
+        done: gameModels.length > 0, disabled: !gameModels.length && !done().length },
+    ], tab, action(async (key) => {
+      if (key === 'model') await openModel();
+      else go(key);
+    })));
+  }
+
+  function go(key) {
+    tab = key;
+    chosenTab.set(id, key);
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  // ------------------------------------------------ photos and cutouts
   function photoPanel(photo) {
     const box = h('div', {});
     const model = h('select', {}, models.map((m) => h('option', { value: m }, m)));
     model.value = settings.rembg_model;
     const fill = h('input', { type: 'checkbox', checked: true });
-    let current = photo.cutouts[0] || null;
-
-    const seed = h('input', { type: 'number', value: settings.seed, min: 0, max: 4294967295 });
-    const steps = h('input', { type: 'number', value: settings.steps, min: 1, max: 200 });
-    const octree = h('select', {}, octrees.map((o) => h('option', { value: o }, o)));
-    octree.value = settings.octree;
-    const guidance = h('input', { type: 'number', value: settings.guidance, min: 1, max: 20, step: 0.1 });
-    const decoder = h('select', {}, decoders.map((d) => h('option', { value: d }, DECODERS[d])));
-    decoder.value = settings.decoder;
 
     function drawCutout() {
-      if (!current) {
-        box.replaceChildren(h('p', { class: 'muted' }, 'No cutout yet.'));
-        return;
-      }
+      const current = cutouts.get(photo.id);
       const editorBox = h('div', {});
-      box.replaceChildren(
-        h('img', { class: 'preview checker', src: `/api/cutouts/${current.id}/image`, alt: 'cutout' }),
-        h('div', { class: 'muted' }, `${current.rembg_model}${current.ops.length ? ` · ${current.ops.length} manual edit(s)` : ''}`),
-        ...current.warnings.map((w) => h('div', { class: 'warn' }, w)),
-        h('div', { class: 'row' }, h('button', { onclick: action(async () => {
-          editorBox.replaceChildren(await openEditor(photo, current, (saved) => { current = saved; drawCutout(); }));
-        }) }, 'Erase / restore…')),
+      const cut = h('button', { class: current ? '' : 'primary', onclick: action(async () => {
+        box.replaceChildren(h('p', { class: 'muted' }, 'Removing the background…'));
+        try {
+          cutouts.set(photo.id, await api(`photos/${photo.id}/cutout`, { method: 'POST', json: { rembg_model: model.value, fill_holes: fill.checked } }));
+        } finally { drawCutout(); drawSteps(); }
+      }) }, current ? 'Cut out again' : 'Remove the background');
+      box.replaceChildren(...[
+        h('h2', {}, 'Cutout'),
+        current ? h('img', { class: 'preview checker', src: `/api/cutouts/${current.id}/image`, alt: 'cutout' })
+          : h('div', { class: 'placeholder' }, 'No cutout yet'),
+        current ? h('div', { class: 'muted' }, `${current.rembg_model}${current.ops.length ? ` · ${current.ops.length} manual edit(s)` : ''}`) : null,
+        ...(current ? current.warnings.map((w) => h('div', { class: 'warn' }, w)) : []),
+        h('div', { class: 'row actions' }, h('label', {}, 'Network', model), help(TIPS.rembg),
+          h('label', {}, fill, 'fill see-through windows'), help(TIPS.fill)),
+        h('div', { class: 'row actions' }, cut,
+          current ? h('button', { 'data-tip': 'Paint away leftovers or bring back lost parts', onclick: action(async () => {
+            editorBox.replaceChildren(await openEditor(photo, cutouts.get(photo.id), (saved) => { cutouts.set(photo.id, saved); drawCutout(); }));
+          }) }, 'Erase / restore…') : null,
+          current ? h('button', { class: 'primary', onclick: () => { source = photo.id; go('shape'); } }, 'Next: make the shape →') : null),
         editorBox,
-        h('div', { class: 'row' }, h('label', {}, 'Seed', seed), h('label', {}, 'Steps', steps), h('label', {}, 'Grid', octree),
-          h('label', {}, 'Guidance', guidance), h('label', {}, 'Volume decoder', decoder),
-          h('button', { class: 'primary', onclick: action(async () => {
-            const result = await api('jobs', { method: 'POST', json: {
-              cutout_id: current.id, seed: Number(seed.value), steps: Number(steps.value), octree: Number(octree.value),
-              guidance: Number(guidance.value), decoder: decoder.value } });
-            toast(result.created ? `Queued job ${result.id}.` : `Job ${result.id} with these settings is already waiting.`);
-            await refreshJobs();
-          }) }, 'Generate shape')));
+      ].filter(Boolean));
     }
     drawCutout();
 
@@ -434,46 +469,129 @@ async function vehiclePage(id) {
 
     return h('div', { class: 'panel' }, h('div', { class: 'cols' },
       h('div', {},
+        h('h2', {}, 'Photo'),
         h('img', { class: 'preview', src: `/api/photos/${photo.id}/image`, alt: photo.title || photo.filename || 'photo' }),
         record(),
         ...photo.warnings.map((w) => h('div', { class: 'warn' }, w)),
-        h('div', { class: 'row' }, h('label', {}, 'Model', model), h('label', {}, fill, 'fill see-through windows'),
-          h('button', { onclick: action(async () => {
-            box.replaceChildren(h('p', { class: 'muted' }, 'Removing the background…'));
-            try {
-              current = await api(`photos/${photo.id}/cutout`, { method: 'POST', json: { rembg_model: model.value, fill_holes: fill.checked } });
-            } finally { drawCutout(); }
-          }) }, 'Cut out'),
-          h('button', { onclick: action(async () => {
-            if (!confirm('Remove this photo from the vehicle? Finished jobs are kept.')) return;
-            await api(`photos/${photo.id}`, { method: 'DELETE' });
-            route();
-          }) }, 'Remove photo'))),
+        h('div', { class: 'row actions' }, h('button', { class: 'quiet', onclick: action(async () => {
+          if (!confirm('Remove this photo from the vehicle? Finished jobs are kept.')) return;
+          await api(`photos/${photo.id}`, { method: 'DELETE' });
+          route();
+        }) }, 'Remove photo'))),
       box));
   }
 
-  const title = h('input', { value: vehicle.name, maxlength: 120, size: 40 });
+  function photosTab() {
+    const add = h('details', { class: 'panel' }, h('summary', {}, 'Add more photos'),
+      dropZone({ vehicleId: Number(id), done: () => route() }),
+      h('p', {}, h('a', { href: `#/search?q=${encodeURIComponent(vehicle.name)}` }, 'Search for free photos of this car')));
+    add.open = !vehicle.photos.length;
+    body.replaceChildren(
+      h('p', { class: 'intro' }, 'Cut the car out of one photo. A front three-quarter view with the whole car visible works best.'),
+      ...vehicle.photos.map(photoPanel), add);
+  }
+
+  // ------------------------------------------------ shapes
+  function newShapePanel() {
+    const usable = vehicle.photos.filter((p) => cutouts.get(p.id));
+    if (!usable.length) {
+      return h('div', { class: 'panel' }, h('h2', {}, 'New shape'),
+        h('p', { class: 'muted' }, 'A photo needs a cutout first.'),
+        h('button', { class: 'primary', onclick: () => go('photos') }, '← To photos and cutouts'));
+    }
+    if (!usable.some((p) => p.id === source)) source = usable[0].id;
+    const picker = h('div', { class: 'row' });
+    const draw = () => picker.replaceChildren(...usable.map((p) => h('button', {
+      class: `pick-cutout${p.id === source ? ' on' : ''}`, 'data-tip': p.filename || p.title || `photo ${p.id}`,
+      'aria-pressed': String(p.id === source), onclick: () => { source = p.id; draw(); },
+    }, h('img', { class: 'checker', src: `/api/cutouts/${cutouts.get(p.id).id}/image`, alt: `cutout of ${p.filename || p.id}` }))));
+    draw();
+    const dice = h('button', { 'data-tip': 'A random seed', onclick: () => { seed.value = Math.floor(Math.random() * 2147483647); } }, '⚄');
+    return h('div', { class: 'panel' }, h('h2', {}, 'New shape'),
+      usable.length > 1 ? picker : null,
+      h('div', { class: 'fields' },
+        field('Seed', h('span', { class: 'row tight' }, seed, dice), TIPS.seed),
+        field('Steps', steps, TIPS.steps),
+        field('Guidance', guidance, TIPS.guidance),
+        field('Mesh grid', octree, TIPS.grid),
+        field('Volume decoder', decoder, TIPS.decoder)),
+      h('div', { class: 'row actions' },
+        h('button', { class: 'primary big', onclick: action(async () => {
+          const result = await api('jobs', { method: 'POST', json: {
+            cutout_id: cutouts.get(source).id, seed: Number(seed.value), steps: Number(steps.value),
+            octree: Number(octree.value), guidance: Number(guidance.value), decoder: decoder.value } });
+          toast(result.created ? `Queued job ${result.id}.` : `Job ${result.id} with these settings is already waiting.`);
+          await refreshJobs();
+        }) }, 'Generate shape'),
+        h('span', { class: 'muted' }, 'About 5 minutes. Progress shows at the bottom of the window.')),
+      h('details', {}, h('summary', {}, 'Range of "Vary"'),
+        h('div', { class: 'fields' }, field('Steps ±', stepsRange, TIPS.vary), field('Guidance ±', guidanceRange, TIPS.vary))),
+      h('p', { class: 'muted' }, 'VRAM cap, time limit and live previews are in ', h('a', { href: '#/settings' }, 'Settings'), '.'));
+  }
+
+  function jobCard(job) {
+    const existing = gameModels.find((m) => m.job_id === job.id);
+    return h('div', { class: `card${viewer.shown === job.id ? ' chosen' : ''}` },
+      h('div', { class: 'row' }, h('b', {}, `Mesh #${job.id}`),
+        job.best ? h('span', { class: 'badge state-succeeded', 'data-tip': 'Highest score among the meshes of this photo' }, 'best') : null,
+        existing ? h('span', { class: 'badge' }, 'has a game model') : null,
+        h('span', { class: 'push muted' }, when(job.created_at))),
+      h('div', { class: 'muted' }, summary(job)),
+      jobStatus(job),
+      scoreCell(job, () => refreshJobs()),
+      jobButtons(job, () => refreshJobs(), (j) => { viewer.view(j); drawn = ''; refreshJobs(jobs); }, existing));
+  }
+
+  async function refreshJobs(given) {
+    jobs = given || (await api(`vehicles/${id}`)).jobs;
+    const finished = done();
+    const key = finished.map((j) => j.id).sort().join();
+    if (key !== known && finished.length) viewer.view(finished[0]);
+    if (key !== known) drawSteps();
+    known = key;
+    // redraw only on a change, so that pictures do not flicker and buttons stay put
+    const now = JSON.stringify([jobs, viewer.shown]);
+    if (now !== drawn || jobs.some((j) => j.state === 'running')) {
+      drawn = now;
+      jobsBox.replaceChildren(...(jobs.length ? jobs.map(jobCard) : [h('p', { class: 'muted' }, 'No meshes yet.')]));
+    }
+    const live = jobs.find((j) => j.preview);
+    if (live) viewer.preview(live);
+  }
+
+  function shapeTab() {
+    body.replaceChildren(h('div', { class: 'split' },
+      h('div', {}, newShapePanel(),
+        h('div', { class: 'panel' }, h('h2', {}, 'Meshes ', help('Queued and running first, then finished meshes with the best score first. '
+          + 'The score compares the mesh outline with the photo and checks symmetry and wheel shape.')), jobsBox)),
+      h('div', { class: 'sticky' }, viewer.panel)));
+  }
+
+  function render() {
+    drawSteps();
+    if (tab === 'photos') photosTab();
+    else shapeTab();
+  }
+
+  const title = h('input', { class: 'title', value: vehicle.name, maxlength: 120, 'aria-label': 'Vehicle name', 'data-tip': 'The name; edit it here' });
   title.addEventListener('change', action(async () => {
     await api(`vehicles/${id}`, { method: 'PATCH', json: { name: title.value } });
     toast('Renamed.');
   }));
   show(
-    h('div', { class: 'row panel' }, h('label', {}, 'Vehicle', title),
-      h('a', { href: `#/search?q=${encodeURIComponent(vehicle.name)}` }, 'search for more photos'),
-      h('button', { style: 'margin-left:auto', onclick: action(async () => {
+    h('div', { class: 'row page-head' }, title,
+      h('button', { class: 'quiet push', onclick: action(async () => {
         if (!confirm(`Remove "${vehicle.name}" from the list?`)) return;
         await api(`vehicles/${id}`, { method: 'DELETE' });
         location.hash = '#/';
       }) }, 'Remove vehicle')),
-    vehicle.photos.map(photoPanel),
-    h('div', { class: 'panel' }, h('h2', {}, 'Add photos'), dropZone({ vehicleId: Number(id), done: () => route() })),
-    h('div', { class: 'panel' }, h('h2', {}, 'Shape jobs'),
-      h('div', { class: 'row' }, h('span', { class: 'muted' }, '"Vary" moves'), h('label', {}, 'steps by up to ±', stepsRange),
-        h('label', {}, 'guidance by up to ±', guidanceRange)),
-      jobsBox),
-    viewer.panel);
+    stepBar, body);
+  render();
   await refreshJobs(vehicle.jobs);
-  poll(() => refreshJobs());
+  poll(async () => {
+    gameModels = await api(`vehicles/${id}/models`);
+    await refreshJobs();
+  });
 }
 
 // ---------------------------------------------------------------- jobs
@@ -534,19 +652,19 @@ async function settingsPage() {
   const data = await api('settings');
   const s = data.settings;
   const number = (value, extra = {}) => h('input', { type: 'number', value, ...extra });
-  const select = (options, value) => {
-    const el = h('select', {}, options.map((o) => h('option', { value: o }, o)));
+  const select = (options, value, names = {}) => {
+    const el = h('select', {}, options.map((o) => h('option', { value: o }, names[o] || o)));
     el.value = value;
     return el;
   };
   const f = {
     port: number(s.port),
-    data_folder: h('input', { value: s.data_folder, size: 50 }),
+    data_folder: h('input', { value: s.data_folder, size: 44 }),
     steps: number(s.steps),
     octree: select(data.octree_choices, s.octree),
     seed: number(s.seed),
     guidance: number(s.guidance, { step: 0.1, min: 1, max: 20 }),
-    decoder: select(data.decoder_choices, s.decoder),
+    decoder: select(data.decoder_choices, s.decoder, DECODERS),
     vary_steps: number(s.vary_steps, { min: 0, max: 50 }),
     vary_guidance: number(s.vary_guidance, { step: 0.1, min: 0, max: 5 }),
     vary_build: number(s.vary_build, { step: 0.05, min: 0, max: 0.5 }),
@@ -557,34 +675,28 @@ async function settingsPage() {
     openverse: h('input', { type: 'checkbox', checked: s.sources.openverse }),
     openverse_token: h('input', { type: 'password', value: s.api_keys.openverse_token, autocomplete: 'off', size: 40 }),
     previews: h('input', { type: 'checkbox', checked: s.previews }),
-    contact: h('input', { value: s.contact, size: 50, placeholder: 'empty: nothing about you is sent' }),
-    export_folder: h('input', { value: s.export_folder, size: 50, placeholder: 'empty: the exports folder inside the data folder' }),
+    contact: h('input', { value: s.contact, size: 44, placeholder: 'empty: nothing about you is sent' }),
+    export_folder: h('input', { value: s.export_folder, size: 44, placeholder: 'empty: the exports folder inside the data folder' }),
   };
-  const profileLabels = {
-    length: 'Default length (m)', width: 'Default width (m)', height: 'Default height (m)',
-    wheel_radius: 'Default wheel radius (m)', wheel_width: 'Default wheel width (m)',
-    target_triangles: 'Triangle target (whole model)', triangle_limit: 'Triangle limit',
-    wheel_segments: 'Wheel sides', paint: 'Default paint',
+  const profileFields = {
+    length: ['Length (m)', 'Starting size of a new game model; set the real one on its first step.'],
+    width: ['Width (m)', 'Without door mirrors.'],
+    height: ['Height (m)', ''],
+    wheel_radius: ['Wheel radius (m)', ''],
+    wheel_width: ['Wheel width (m)', ''],
+    target_triangles: ['Triangle target', 'Default of the build slider; counts the whole model with wheels.'],
+    triangle_limit: ['Triangle limit', 'A build above this fails its checks.'],
+    wheel_segments: ['Wheel sides', 'Corners of each round wheel.'],
+    paint: ['Paint colour', 'Used until a model gets its own colour.'],
   };
-  const profile = Object.fromEntries(Object.keys(profileLabels).map((key) => [key,
+  const profile = Object.fromEntries(Object.keys(profileFields).map((key) => [key,
     key === 'paint' ? h('input', { type: 'color', value: s.profile[key] }) : number(s.profile[key], { step: 'any' })]));
-  const rows = [
-    ['Port (after restart)', f.port], ['Data folder (after restart)', f.data_folder],
-    ['Steps', f.steps], ['Mesh grid (octree)', f.octree], ['Seed', f.seed],
-    ['Guidance scale', f.guidance], ['Volume decoder', f.decoder],
-    ['"Vary": steps by up to ±', f.vary_steps], ['"Vary": guidance by up to ±', f.vary_guidance],
-    ['"Build variation": settings by up to ± (share)', f.vary_build],
-    ['Background removal model', f.rembg_model], ['VRAM cap (share of GPU memory)', f.vram_cap],
-    ['Job time limit (minutes)', f.job_timeout_minutes],
-    ['Live shape previews', f.previews],
-    ['Search Wikimedia Commons', f.commons], ['Search Openverse', f.openverse],
-    ['Openverse API token (optional)', f.openverse_token],
-    ['Contact sent to image sites (optional)', f.contact],
-    ['Export folder', f.export_folder],
-  ];
-  const notice = h('p', { class: 'warn' }, data.restart_needed.length ? `Restart the app to apply: ${data.restart_needed.join(', ')}.` : '');
+
+  const section = (title, rows) => h('div', { class: 'panel' }, h('h2', {}, title),
+    h('div', { class: 'fields' }, rows.map(([label, input, tipText]) => field(label, input, tipText))));
+  const notice = h('span', { class: 'warn' }, data.restart_needed.length ? `Restart the app to apply: ${data.restart_needed.join(', ')}.` : '');
   show(h('h1', {}, 'Settings'),
-    h('form', { class: 'panel', onsubmit: action(async (event) => {
+    h('form', { onsubmit: action(async (event) => {
       event.preventDefault();
       const saved = await api('settings', { method: 'PUT', json: {
         port: Number(f.port.value), data_folder: f.data_folder.value, steps: Number(f.steps.value),
@@ -598,13 +710,31 @@ async function settingsPage() {
       notice.textContent = saved.restart_needed.length ? `Restart the app to apply: ${saved.restart_needed.join(', ')}.` : '';
       toast('Saved to settings.json.');
     }) },
-    h('div', { class: 'form' }, rows.map(([label, input]) => [h('span', {}, label), h('span', {}, input)])),
-    h('h2', { style: 'margin-top:20px' }, 'Game model profile'),
-    h('p', { class: 'muted' }, 'Fixed layout: nodes body, wheel_fl, wheel_fr, wheel_rl, wheel_rr; materials paint, glass, trim; x forward, y up, z right, metres.'),
-    h('div', { class: 'form' }, Object.entries(profileLabels).map(([key, label]) => [h('span', {}, label), h('span', {}, profile[key])])),
-    h('p', {}, h('button', { class: 'primary' }, 'Save')),
-    notice,
-    h('p', { class: 'muted' }, `Data is stored in ${data.data_path}. Changing the data folder does not move existing files.`)));
+    section('Shape generation (starting values of a new shape)', [
+      ['Steps', f.steps, TIPS.steps], ['Guidance', f.guidance, TIPS.guidance], ['Mesh grid', f.octree, TIPS.grid],
+      ['Seed', f.seed, TIPS.seed], ['Volume decoder', f.decoder, TIPS.decoder],
+      ['Live previews', f.previews, 'Show coarse shapes while a job runs.'],
+    ]),
+    section('GPU limits', [
+      ['VRAM cap (share)', f.vram_cap, 'Share of the GPU memory a job may use. A job that does not fit fails; nothing is lowered by itself.'],
+      ['Time limit (minutes)', f.job_timeout_minutes, 'A job running longer is stopped.'],
+    ]),
+    section('Variations', [
+      ['"Vary": steps ±', f.vary_steps, TIPS.vary], ['"Vary": guidance ±', f.vary_guidance, TIPS.vary],
+      ['"Build variation" ± (share)', f.vary_build, '0.15 lets build settings move by up to 15 %.'],
+    ]),
+    section('Photos and search', [
+      ['Background removal', f.rembg_model, TIPS.rembg], ['Search Wikimedia Commons', f.commons], ['Search Openverse', f.openverse],
+      ['Openverse token', f.openverse_token, 'Optional; raises the search limits.'],
+      ['Contact for image sites', f.contact, 'Optional; added to the requests sent to image sites.'],
+    ]),
+    section('New game models', Object.entries(profileFields).map(([key, [label, tipText]]) => [label, profile[key], tipText])),
+    section('Folders and app', [
+      ['Export folder', f.export_folder, 'Where "Export" writes models.'],
+      ['Data folder (after restart)', f.data_folder, `Now: ${data.data_path}. Changing it does not move existing files.`],
+      ['Port (after restart)', f.port],
+    ]),
+    h('div', { class: 'save-bar' }, h('button', { class: 'primary big' }, 'Save settings'), notice)));
 }
 
 // ---------------------------------------------------------------- logs
@@ -641,6 +771,9 @@ async function logsPage(params) {
 // ---------------------------------------------------------------- routing
 
 async function route() {
+  const section = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
+  const home = ['', 'vehicle', 'model'].includes(section) ? '' : (section === 'job' ? 'jobs' : section);
+  document.querySelectorAll('header nav a').forEach((link) => link.classList.toggle('current', link.getAttribute('href') === `#/${home}`));
   generation += 1;
   cleanup.forEach((fn) => fn());
   cleanup = [];

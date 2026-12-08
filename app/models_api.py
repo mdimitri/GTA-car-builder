@@ -47,6 +47,10 @@ def check_align(body, base):
             align["dims"][name] = number(given[name], name, low, high)
     if "front_flip" in body:
         align["front_flip"] = bool(body["front_flip"])
+    if "turn" in body:
+        if body["turn"] not in (0, 90, 180, 270):
+            raise HTTPException(422, "turn: must be 0, 90, 180 or 270")
+        align["turn"] = body["turn"]
     if "side" in body:
         if body["side"] not in (1, -1):
             raise HTTPException(422, "side: must be 1 (right) or -1 (left)")

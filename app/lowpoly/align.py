@@ -9,9 +9,15 @@ from scipy.spatial import cKDTree
 SEAM = 0.004  # vertices this close to the mirror plane are put on it
 
 
-def to_game(vertices, front_flip=False):
-    """Rotate from the model frame; front_flip for meshes whose camera end is the tail."""
+def to_game(vertices, front_flip=False, turn=0):
+    """Rotate from the model frame; front_flip for meshes whose camera end is the tail.
+
+    turn (0, 90, 180, 270 degrees about the up axis) is for meshes that face another way: with 90 what
+    points to the right (+z) is brought to the front.
+    """
     v = np.column_stack((vertices[:, 2], vertices[:, 1], -vertices[:, 0])).astype(np.float64)
+    for _ in range(int(turn) // 90 % 4):
+        v = np.column_stack((v[:, 2], v[:, 1], -v[:, 0]))
     if front_flip:
         v[:, [0, 2]] *= -1
     return v

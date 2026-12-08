@@ -13,7 +13,7 @@ import trimesh
 from tests.test_app import HEADERS, AppCase  # sets VB_LOG_DIR before the app is imported
 
 from app import config, events, jobs, scoring, shape, variation
-from app.lowpoly import camera, creases, error, params, photocolour, score, smooth, spec as specs
+from app.lowpoly import align, camera, creases, error, params, photocolour, score, smooth, spec as specs
 from app.lowpoly.simplify import Simplifier
 
 
@@ -139,6 +139,13 @@ class SmoothingTests(unittest.TestCase):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_mesh_can_be_turned_a_quarter(self):
+        v = np.array(((0.0, 0.0, 2.0), (-1.0, 0.0, 0.0)))   # nose along +z, one point on the car's right
+        np.testing.assert_allclose(align.to_game(v), ((2, 0, 0), (0, 0, 1)))
+        np.testing.assert_allclose(align.to_game(v, turn=90)[1], (1, 0, 0))     # the right goes to the front
+        np.testing.assert_allclose(align.to_game(v, turn=180), align.to_game(v, front_flip=True))
+        np.testing.assert_allclose(align.to_game(v, turn=360), align.to_game(v))
+
     def test_point_triangle(self):
         a, b, c = (np.array([x] * 3, float) for x in ((0, 0, 0), (1, 0, 0), (0, 1, 0)))
         points = np.array(((0.2, 0.2, 0.5), (2, 0, 0), (-1, -1, 0)), float)
@@ -321,6 +328,11 @@ class FeatureApiTests(AppCase):
         dims = {"length": 4.0, "width": 1.6, "height": 1.4, "wheel_radius": 0.3, "wheel_width": 0.2}
         model_id = self.send("POST", "/api/models", {"job_id": job_id, "dims": dims})["id"]
         url = f"/api/models/{model_id}"
+
+        turned = self.send("PUT", url + "/align", {"turn": 90})
+        self.assertEqual(turned["align"]["turn"], 90)
+        self.send("PUT", url + "/align", {"turn": 45}, status=422)
+        self.send("PUT", url + "/align", {"turn": 0})
 
         saved = self.send("PUT", url + "/settings", {"build": {"target": 2000, "smooth_strength": 0.5,
                                                               "panel_strength": 0.5},

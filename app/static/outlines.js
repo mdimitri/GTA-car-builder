@@ -1,5 +1,5 @@
 // The outline editor: windows, screens, lamps, plates, bumpers, trim and door lines on three views.
-import { h, api, toast, when } from './util.js';
+import { h, api, toast, when, help } from './util.js';
 import { s, stage } from './draw.js';
 
 const KINDS = { // kind: [views it may be drawn in, colour, label]
@@ -33,7 +33,7 @@ export function outlineEditor(model, onSaved) {
   let saving = Promise.resolve();
 
   const root = h('div', {});
-  const viewBar = h('div', { class: 'row' });
+  const viewBar = h('div', { class: 'row segmented' });
   const toolBar = h('div', { class: 'row' });
   const holder = h('div', {});
   const status = h('span', { class: 'muted' });
@@ -348,12 +348,17 @@ export function outlineEditor(model, onSaved) {
   listVersions(model.spec_versions);
   showNotes(model.spec_warnings);
   root.append(
-    viewBar, toolBar,
-    h('div', { class: 'row' }, h('label', { title: 'Points snap to the nearest edge of the mesh within this distance' },
-      'Snap to creases', h('span', { class: 'slider' }, radius, radiusText)), h('label', {}, showCreases, 'show the creases')),
-    h('p', { class: 'muted' }, 'Pick a kind, click the corners, then click the first corner (or press Enter) to close. '
-      + 'In Select mode drag shapes or corners, double-click an edge to add a corner, Delete removes. '
-      + 'Mouse wheel zooms, right-drag pans, Hold Alt to place a point freely. In front and rear views, draw on one half; it is mirrored.'),
+    h('div', { class: 'toolbar' }, h('span', { class: 'tool-label' }, 'View'), viewBar,
+      h('span', { class: 'tool-label' }, 'Draw'), toolBar,
+      h('span', { class: 'tool-label' }, 'Snap'),
+      h('div', { class: 'row' }, h('label', {}, 'to creases', h('span', { class: 'slider' }, radius, radiusText)),
+        help('Points jump to the nearest edge of the mesh within this distance on screen. 0 turns it off; hold Alt to place one point freely.'),
+        h('label', {}, showCreases, 'show the creases'))),
+    h('details', {}, h('summary', {}, 'How to draw'), h('ul', {},
+      h('li', {}, 'Pick a kind, click the corners, then click the first corner (or press Enter) to close.'),
+      h('li', {}, 'In Select mode drag shapes or corners; double-click an edge to add a corner; Delete removes.'),
+      h('li', {}, 'Mouse wheel zooms, right-drag pans, Ctrl+Z and Ctrl+Y undo and redo, Esc cancels.'),
+      h('li', {}, 'In the front and rear views draw on one half; it is mirrored.'))),
     holder,
     h('div', { class: 'row' },
       h('button', { onclick: () => step(undo, redo) }, 'Undo'), h('button', { onclick: () => step(redo, undo) }, 'Redo'),
