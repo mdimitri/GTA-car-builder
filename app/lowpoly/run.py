@@ -404,7 +404,42 @@ def detect_parts(folder, request):
     return result
 
 
-TASKS = {"detect": detect_parts, "prepare": prepare, "build": build_model, "edges": edges, "score": score_mesh, "colours": photo_colours,
+def body_mesh(path):
+    """The triangles of the body of a built model."""
+    from .glb import read_glb
+
+    nodes = read_glb(path)
+    corners = np.concatenate([p["positions"][p["indices"]].reshape(-1, 3) for p in nodes["body"]["primitives"]])
+    return np.asarray(corners, np.float64), np.arange(len(corners)).reshape(-1, 3)
+
+
+def segment_parts(folder, request):
+    """Take the outlines of the finder's parts from the pieces of the segmented low-poly body where they agree."""
+    from . import match, partseg, rectify
+
+    t = step("segment: loading the low-poly body")
+    v, f = body_mesh(request["built"])
+    cache = Path(request["cache"])
+    found = None
+    if cache.exists():
+        try:
+            found = partseg.load(cache)
+            step(f"segment: pieces of this build are stored already ({len(found['pieces'])})")
+        except Exception:  # noqa: BLE001  a damaged cache is made again
+            traceback.print_exc()
+    if found is None:
+        found = partseg.segment(v, f, log=lambda text: print(text, flush=True), progress=say)
+        partseg.save(cache, found)
+        t = step(f"segment: {len(found['pieces'])} pieces", t)
+    say("Segmentation: matching the pieces to the parts", 0.93)
+    views = rectify.shape_views(v, f, request["views"])
+    parts, summary = match.match(request["parts"], views, found["points"], found["normals"], found["pieces"],
+                                 log=lambda text: print(text, flush=True))
+    step(f"segment: {summary}", t)
+    return {"parts": parts, **summary}
+
+
+TASKS = {"segment": segment_parts, "detect": detect_parts, "prepare": prepare, "build": build_model, "edges": edges, "score": score_mesh, "colours": photo_colours,
          "refine": refine_camera}
 
 

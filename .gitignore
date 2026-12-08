@@ -4,6 +4,8 @@
 /cache/
 /hf_cache/
 /repo/
+/repo-part/
+/models-part/
 /tmp/
 /logs/
 __pycache__/

@@ -103,8 +103,26 @@ Every part of a build is tagged in the file for the game to use if it wants to; 
 
 After a build, **Find and correct parts on this model** (under Build and export) shows the parts on the low-poly car:
 click one, drag its points or all of it, double-click an edge for a new point, Delete removes, Ctrl+Z undoes. Points
-snap to corners of the mesh (Alt places freely). **Rebuild with these parts** cuts them into the model. Parts are
-looked for on the detailed mesh and the photo, which show much more than the low-poly one.
+snap to corners of the mesh (Alt places freely). The pink squares stretch a part; the triangles inside an outline are
+the ones the rebuild gives it. The chosen part's triangles of the current build are edged in pink; while you change it,
+newly taken ones turn green and given-up ones red (counted by their middle; the rebuild cuts exactly along the
+outline). **Rebuild with these parts** cuts them into the model. What should be where is looked
+for on the detailed mesh and the photo, which show much more than the low-poly one.
+
+**Parts of several elements.** A headlight or tail lamp made of several pieces can be several elements acting as one:
+**Add element to this part** (a second lens, an indicator, a dark insert) or **Join with another**. They move and
+stretch together, and inside a part the later element covers the earlier one (**On top** changes the order).
+
+### Segmenting the low-poly car (optional)
+
+With `.\setup.ps1 -Parts` installed, **Segment this car and find parts** also runs Tencent's P3-SAM (from
+Hunyuan3D-Part) on the newest build. It cuts the triangles into unnamed pieces; wherever pieces agree with a part the
+finder proposes, that part takes their outline (source **matched to the segmented triangles**), and a lamp made of
+separate pieces becomes several elements. Everywhere else the finder's outline stays. The network goes by shape alone,
+so flat things such as plates and lamps without a rim of their own may well not be matched.
+
+It needs the graphics card: it waits for an empty job queue and the shape model is set aside and loaded again
+afterwards. The pieces of a build are kept, so finding parts again on the same build is quick.
 
 ## Status bar
 
@@ -177,6 +195,7 @@ folder paths, file names and search words, so read a zip before sharing it.
 | `repo/` | Tencent's Hunyuan3D-2.1 code | no, `setup.ps1` |
 | `hf_cache/` | shape model weights, 7.4 GB, revision `0b94677654c57bb9a6b6845cd7b704ccf551d327` | no, `setup.ps1` |
 | `cache/u2net/` | background removal models | no, downloaded on first use |
+| `repo-part/`, `models-part/` | optional part segmentation: Tencent's code, P3-SAM and Sonata weights | no, `setup.ps1 -Parts` |
 
 Back up `data/` to keep your work.
 
@@ -186,6 +205,13 @@ Needs git, [uv](https://docs.astral.sh/uv/) and an NVIDIA GPU with 8 GB or more.
 
 ```powershell
 .\setup.ps1
+```
+
+For the optional segmentation of the low-poly car, also run the line below (about 0.9 GB of weights; read the licence
+note further down first). It has run on an 8 GB card, using up to 6 GB of it for about two minutes per new build.
+
+```powershell
+.\setup.ps1 -Parts
 ```
 
 Before using pip by hand, dot-source `env.ps1` so caches stay in this folder.
@@ -209,3 +235,7 @@ drawn parts. The export does not install anything into the game.
 
 The model's licence is in `repo/LICENSE`. It excludes some territories (the EU, the UK and South Korea) from the
 licensed area. The app records model, revision and licence file hash per mesh and makes no clearance claim.
+
+The optional part segmentation has licences of its own. Its code and P3-SAM weights are under the Tencent Hunyuan
+3D-Part Community License (`repo-part/LICENSE`), which does not apply in the EU, the UK or South Korea. It also loads
+Meta's Sonata weights, released under CC BY-NC 4.0: **non-commercial use only**. None of it is part of this repository.

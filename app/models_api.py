@@ -1,4 +1,5 @@
 """HTTP routes for the game model: alignment, drawn outlines, low-poly build and export."""
+import contextlib
 import functools
 import hashlib
 import json
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse
 
 from . import APP_ID, VERSION, config, exporter, logs
 from .jobs import git_state
-from .lowpoly import align as shapes3d, detect as part_finder, error, params as build_params, spec as specs
+from .lowpoly import align as shapes3d, detect as part_finder, error, params as build_params, partseg, spec as specs
 from .lowpoly.glb import read_glb
 from .lowpoly.run import TaskError, run_task
 from .variation import vary_build
@@ -113,7 +114,8 @@ def register(app, db, store, data, state, need, scorer):
         return root / str(model_id)
 
     titles = {"prepare": "Preparing the mesh", "build": "Low-poly build", "edges": "Finding creases",
-              "colours": "Photo colours", "detect": "Finding parts"}
+              "colours": "Photo colours", "detect": "Finding parts",
+              "segment": "Segmenting the low-poly car"}
 
     def task(folder, request, model_id):
         with lock:
@@ -196,6 +198,7 @@ def register(app, db, store, data, state, need, scorer):
         model["builds"] = [build_row(r) for r in
                            db.query("SELECT * FROM build WHERE model_id=? ORDER BY id DESC LIMIT 50", (model_id,))]
         model["build_params"] = build_params.PARAMS
+        model["segmentation_missing"] = partseg.missing()
         model["build_defaults"] = build_params.defaults(state["settings"]["profile"])
         model["build_values"] = build_values(model)
         model["colours"] = saved_settings(model)["colours"]
@@ -425,7 +428,8 @@ def register(app, db, store, data, state, need, scorer):
     def detect_parts(model_id: int, body: dict = Body(default={})):
         """Proposed outlines of windows, lamps, plates and the other parts, merged with the drawn ones.
 
-        Nothing is saved here. body: {"spec": the editor's current spec}; without it the saved one.
+        Nothing is saved here. body: {"spec": the editor's current spec; without it the saved one,
+        "segment": true to take the outlines from the segmented pieces of the newest build where they agree}.
         """
         model = need("model", model_id)
         job = db.get("job", model["job_id"])
@@ -433,6 +437,15 @@ def register(app, db, store, data, state, need, scorer):
             current = specs.validate(body["spec"]) if body.get("spec") else latest_spec(model_id)["data"]
         except ValueError as exc:
             raise HTTPException(422, str(exc))
+        built = None
+        if body.get("segment"):
+            if partseg.missing():
+                raise HTTPException(422, f"part segmentation is not installed: {partseg.missing()}. "
+                                         "Run setup.ps1 -Parts.")
+            rows = db.query("SELECT * FROM build WHERE model_id=? ORDER BY id DESC LIMIT 1", (model_id,))
+            built = store.path(rows[0]["output_sha256"], "glb") if rows else None
+            if not built or not built.exists():
+                raise HTTPException(422, "segmentation works on the low-poly car; build the model first")
         mesh = store.path(job["output_sha256"], "glb")
         if not mesh.exists() or not (folder_of(model_id) / "half.npz").exists():
             raise HTTPException(404, "the mesh of this model is missing; prepare it again under Mesh")
@@ -449,11 +462,40 @@ def register(app, db, store, data, state, need, scorer):
         shutil.rmtree(scratch, ignore_errors=True)
         logs.event(f"model-{model_id}", "parts detected: %s", [(p["kind"], p["view"], p["source"], p["confidence"])
                                                               for p in found["parts"]])
+        segmented = None
+        if built:
+            segmented = segment(model, built, found)
         merged, added, skipped, replaced = part_finder.merge(current, found["parts"])
         logs.event(f"model-{model_id}", "parts merged: %s added, %s left out for hand-drawn ones, %s earlier "
                    "proposals replaced", added, skipped, replaced)
         return {"spec": merged, "added": added, "skipped": skipped, "replaced": replaced,
-                "problems": found["problems"], "facts": found["facts"]}
+                "problems": found["problems"], "facts": found["facts"], "segmented": segmented}
+
+    def segment(model, built, found):
+        """Refine found["parts"] with the segmentation of the build. A failure leaves them as the finder had them."""
+        model_id = model["id"]
+        cache = folder_of(model_id) / f"pieces-{logs.digest(built)[:16]}.npz"
+        scratch = folder_of(model_id) / "segment"
+        shutil.rmtree(scratch, ignore_errors=True)
+        request = {"task": "segment", "built": str(built), "views": model["info"]["views"], "parts": found["parts"],
+                   "cache": str(cache)}
+        try:
+            # the card is only needed when the pieces of this build are not stored yet
+            with (contextlib.nullcontext() if cache.exists() else app.state.manager.borrow_gpu()):
+                for old in folder_of(model_id).glob("pieces-*.npz"):
+                    if old != cache:
+                        old.unlink(missing_ok=True)
+                result = run_task(scratch, request, timeout=1200, name=f"model-{model_id}",
+                                  title=f"{titles['segment']}, model {model_id}")
+        except (ValueError, TaskError) as exc:
+            logs.event(f"model-{model_id}", "segmentation failed: %s", exc, level=logging.ERROR)
+            found["problems"].insert(0, f"Segmentation did not run: {exc}")
+            return None
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        found["parts"] = result.pop("parts")
+        logs.event(f"model-{model_id}", "segmentation: %s", result)
+        return result
 
     # ---- build and export ----------------------------------------------------------------------
 

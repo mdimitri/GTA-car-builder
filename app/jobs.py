@@ -3,6 +3,7 @@
 The worker loads the shape model as soon as the app starts and keeps it between jobs. If it dies, or a job
 fails, a fresh one is started and loads the model again.
 """
+import contextlib
 import json
 import logging
 import os
@@ -171,6 +172,8 @@ class JobManager:
         self.idle_crashes = 0
         self.hold_preload = False  # set after loading failed: wait for a job instead of trying for ever
         self.on_success = on_success
+        self.gpu = threading.Lock()  # held by the queue while it works with the card, or by whoever borrows it
+        self.borrowing = threading.Event()  # the queue stands back, so that a borrower gets the card
 
     # ---- requests -------------------------------------------------------------------------------
 
@@ -234,6 +237,36 @@ class JobManager:
                 except psutil.Error:
                     pass
             self._requeue_or_fail(job["id"], "crash", "The app stopped while this job was running.")
+
+    @contextlib.contextmanager
+    def borrow_gpu(self):
+        """The graphics card for another program: the shape model leaves it and is loaded again afterwards.
+
+        Raises ValueError while a shape job runs or waits.
+        """
+        busy = "a shape job is running or waiting; try again when the queue is empty"
+        if self.db.one("SELECT id FROM job WHERE state IN ('queued', 'running')"):
+            raise ValueError(busy)
+        self.borrowing.set()
+        if not self.gpu.acquire(timeout=20):
+            self.borrowing.clear()
+            raise ValueError(busy)
+        try:
+            if self.db.one("SELECT id FROM job WHERE state IN ('queued', 'running')"):
+                raise ValueError(busy)
+            with self.lock:
+                worker, self.worker = self.worker, None
+            if worker:
+                log.info("shape model worker pid %s stopped to free the graphics card", worker.pid)
+                kill_tree(worker.pid)
+                worker.end()
+                hub.finish("model", "Stopped to free the graphics card")
+                hub.worker("off", "Shape model set aside while the graphics card is used for something else.")
+            yield
+        finally:
+            self.borrowing.clear()
+            self.gpu.release()
+            self.wake.set()
 
     def start(self):
         self.recover()
@@ -338,6 +371,9 @@ class JobManager:
     def _loop(self):
         while not self.stopping:
             job = None
+            if self.borrowing.is_set() or not self.gpu.acquire(timeout=0.5):
+                time.sleep(0.2)
+                continue  # the card is borrowed
             try:
                 job = self.db.one("SELECT * FROM job WHERE state='queued' ORDER BY id LIMIT 1")
                 if job:
@@ -357,6 +393,7 @@ class JobManager:
                     self._lost(self.worker, during_job=True)
             finally:
                 self.current = None
+                self.gpu.release()
 
     def _fail(self, job_id, kind, message):
         logs.event(f"job-{job_id}", "FAILED (%s): %s", kind, message, level=logging.ERROR)

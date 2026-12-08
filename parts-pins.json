@@ -1,0 +1,24 @@
+{
+  "code": {
+    "url": "https://github.com/Tencent-Hunyuan/Hunyuan3D-Part.git",
+    "commit": "e96be065375438962375b55326416291342958a7"
+  },
+  "weights": [
+    {
+      "repo": "tencent/Hunyuan3D-Part",
+      "revision": "677174466c53571e8bacd5050dff5948734a1a4d",
+      "file": "p3sam/p3sam.safetensors",
+      "to": "models-part/p3sam/p3sam.safetensors",
+      "bytes": 450968044,
+      "sha256": "eb76550cfbe06f154c6e9b17167ccfc28222bb4a216ec7b12ac2bf7d762de38c"
+    },
+    {
+      "repo": "facebook/sonata",
+      "revision": "df99897472c09f91ba9288da0a034aacffc0b010",
+      "file": "sonata.pth",
+      "to": "models-part/sonata/sonata.pth",
+      "bytes": 434008287,
+      "sha256": "c5ced5acdae30d1c469713398073a866e25e6e414e23feed5dc025373657ac50"
+    }
+  ]
+}
