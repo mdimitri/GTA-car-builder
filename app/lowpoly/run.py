@@ -121,6 +121,23 @@ def load_mesh(path):
     return np.asarray(merged.vertices, np.float64), np.asarray(merged.faces, np.int64)
 
 
+def oriented(v, request):
+    """The request with turn and side "auto" replaced by what the mesh and the camera say."""
+    from . import align
+
+    if "auto" not in (request.get("turn"), request.get("side")):
+        return request, None
+    found = align.orientation(v, request.get("camera"))
+    step(f"orientation from {found['source']}: turn {found['turn']}, side {found['side']}")
+    out = dict(request)
+    for name in ("turn", "side"):
+        if out.get(name) == "auto":
+            out[name] = found[name]
+    if request.get("turn") == "auto":
+        out["front_flip"] = False
+    return out, found
+
+
 def align_mesh(v, request):
     """Game axes, real size, mirror alignment, on the ground. Returns (vertices, yaw, sideways shift)."""
     from . import align
@@ -161,6 +178,7 @@ def prepare(folder, request):
     say(f"Preparing: reducing {len(f):,} faces", 0.1)
     v, f = reduce_faces(v, f, VIEW_FACES * 2)
     t = step(f"reduced to {len(f)} faces", t)
+    request, found = oriented(v, request)
     dims = request["dims"]
     say("Preparing: size, orientation and mirror alignment", 0.35)
     v, yaw, dz = align_mesh(v, request)
@@ -195,7 +213,8 @@ def prepare(folder, request):
         views[view] = bounds
         t = step(f"drawing view {view} {bounds}", t)
     write_edges(folder, full_v, full_f, views)
-    return {"wheels": wheels, "views": views, "yaw_degrees": round(float(np.degrees(yaw)), 2),
+    return {"turn": request.get("turn", 0), "side": request["side"], "front_flip": request["front_flip"],
+            "turn_from": found["source"] if found else None, "wheels": wheels, "views": views, "yaw_degrees": round(float(np.degrees(yaw)), 2),
             "shift_mm": round(float(dz) * 1000, 1), "extents": np.round((length, height, width), 3).tolist(),
             "faces": int(len(half_f) * 2)}
 
@@ -272,7 +291,11 @@ def score_mesh(folder, request):
     flat[~pixels] = (flat[~pixels] * 0.35 + 165).astype(np.uint8)  # the removed background, faded
     Image.fromarray(camera.overlay(flat, mask)).save(folder / "overlay.jpg", quality=88)
     say("Scoring: mirror symmetry and wheel shape", 0.92)
-    parts = score.residuals(reduce_faces(v, f, VIEW_FACES)[0], request["dims"], request.get("turn", 0))
+    turn = request.get("turn")
+    if turn is None:  # no game model yet that says which way the mesh faces
+        from . import align
+        turn = align.orientation(v, fitted)["turn"]
+    parts = score.residuals(reduce_faces(v, f, VIEW_FACES)[0], request["dims"], turn)
     total = score.total(fitted["iou"], parts["mirror_mm"], parts["wheel_mm"])
     step(f"score {total}: IoU {fitted['iou']}, mirror residual {parts['mirror_mm']} mm, "
          f"wheel residual {parts['wheel_mm']} mm", t)

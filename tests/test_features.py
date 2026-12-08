@@ -139,6 +139,19 @@ class SmoothingTests(unittest.TestCase):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_orientation_is_found_from_the_camera_or_the_shape(self):
+        # a car lying along x with the low hood at -x, like the mesh that came out sideways
+        v = np.array([(x, y, z) for x, y in ((-1, 0), (-1, .4), (1, 0), (1, .8)) for z in (-.5, .5)], float)
+        # photographed from the front (-x) and the car's left, which is +z here
+        found = align.orientation(v, {"yaw": 316.0, "pitch": 4.0})
+        self.assertEqual((found["turn"], found["side"]), (90, -1))
+        np.testing.assert_allclose(align.to_game(np.array(((-1.0, 0, 0),)), turn=90), [(1, 0, 0)], atol=1e-12)
+        self.assertEqual(align.orientation(v)["turn"], 90)                  # no camera: the lower end
+        self.assertEqual(align.orientation(v * (-1, 1, 1))["turn"], 270)
+        along_z = v[:, [2, 1, 0]]
+        self.assertEqual(align.orientation(along_z)["turn"], 180)
+        self.assertEqual(align.orientation(along_z * (1, 1, -1))["turn"], 0)
+
     def test_mesh_can_be_turned_a_quarter(self):
         v = np.array(((0.0, 0.0, 2.0), (-1.0, 0.0, 0.0)))   # nose along +z, one point on the car's right
         np.testing.assert_allclose(align.to_game(v), ((2, 0, 0), (0, 0, 1)))

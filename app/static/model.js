@@ -13,6 +13,11 @@ const TURNS = [[0, 'as it is'], [90, 'turn 90° (the side view shows the nose or
   [270, 'turn 270° (the other quarter turn)']];
 const WHEELS = [['front_x', 'Front axle (m ahead of centre)'], ['rear_x', 'Rear axle (negative = behind)'],
   ['z', 'Wheel centre from the middle (m)'], ['radius', 'Radius (m)'], ['width', 'Width (m)']];
+const WHEEL_TIPS = {
+  front_x: 'Dragging the right circle changes this.', rear_x: 'Dragging the left circle changes this.',
+  z: 'Sideways distance from the car\'s centre line to the middle of a tyre. Increase it if the wheels sit too deep in the body.',
+  radius: 'Half the diameter of the tyre; the circles show it.', width: 'Width of the tyre.',
+};
 // the colour stops of the heat map, as in app/lowpoly/error.py
 const HEAT = 'linear-gradient(to right, rgb(44,82,190), rgb(30,170,200), rgb(80,190,80), rgb(240,210,50), rgb(210,40,40))';
 
@@ -76,17 +81,28 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const fit = h('select', {}, h('option', { value: 'box' }, 'stretch to all three sizes'), h('option', { value: 'length' }, 'keep proportions, match length'));
     fit.value = model.align.fit;
 
-    const apply = h('button', { class: 'primary', onclick: action(async () => {
-      apply.textContent = 'Preparing the mesh (about 20 s)…';
-      try {
-        model = await api(`models/${id}/align`, { method: 'PUT', json: {
-          dims: Object.fromEntries(DIMS.map(([key]) => [key, Number(dims[key].value)])),
-          front_flip: false, turn: Number(turn.value), side: Number(side.value), fit: fit.value } });
-        model.stamp = Date.now();
-        editor = null;
-        render();
-      } finally { apply.textContent = 'Apply size and orientation'; }
-    }) }, 'Apply size and orientation');
+    const alignButton = (label, kind, choice) => {
+      const button = h('button', { class: kind, onclick: action(async () => {
+        button.textContent = 'Preparing the mesh (up to a minute)…';
+        button.disabled = true;
+        try {
+          model = await api(`models/${id}/align`, { method: 'PUT', json: {
+            dims: Object.fromEntries(DIMS.map(([key]) => [key, Number(dims[key].value)])),
+            front_flip: false, turn: Number(turn.value), side: Number(side.value), fit: fit.value, ...choice } });
+          model.stamp = Date.now();
+          editor = null;
+          render();
+        } finally { button.textContent = label; button.disabled = false; }
+      }) }, label);
+      return button;
+    };
+    const apply = alignButton('Apply size and orientation', 'primary', {});
+    const detect = alignButton('Detect orientation', '', { turn: 'auto', side: 'auto' });
+    // a car is longer than it is wide; if not, it was prepared facing the wrong way
+    const sideways = model.info.extents[2] > model.info.extents[0];
+    const wrong = sideways ? h('div', { class: 'panel' },
+      h('p', { class: 'warn' }, 'This mesh is turned sideways: it came out wider than it is long, so the pictures and wheel positions below are wrong.'),
+      alignButton('Fix orientation', 'primary big', { turn: 'auto', side: 'auto', fit: 'length' })) : null;
 
     const inputs = Object.fromEntries(WHEELS.map(([key]) => [key, h('input', { type: 'number', step: 0.01, value: model.wheels[key] })]));
     const canvas = stage(id, 'side', model.info.views.side, model.stamp);
@@ -139,19 +155,23 @@ export async function modelPage(id, { show, onCleanup, current }) {
 
     const info = model.info;
     body.replaceChildren(
+      ...(wrong ? [wrong] : []),
       h('div', { class: 'panel' }, h('h2', {}, 'Size and orientation'),
-        h('p', { class: 'muted' }, 'Type the real measurements. The side view under "Wheels" must show the car from its side, nose to the right.'),
+        h('p', { class: 'muted' }, 'Type the real measurements. The picture under "Wheels" must show the car from its side, nose to the right.'),
         h('div', { class: 'fields' },
           DIMS.map(([key, label]) => field(label, dims[key], DIM_TIPS[key])),
           field('Turn the mesh', turn, 'Seen from above. Use it if the side view shows the front or back of the car, or the nose points left.'),
           field('Half to keep', side, 'One half is mirrored to make the other. Choose the half your photo showed.'),
-          field('Fit', fit, 'Stretch matches all three sizes. Keep proportions only matches the length, so width and height follow the mesh.')),
-        h('div', { class: 'row actions' }, apply),
+          field('Fit', fit, 'Keep proportions matches the length only; the width and height typed here are then not used. Stretch forces all three sizes and distorts the car if they do not fit its shape.')),
+        h('div', { class: 'row actions' }, apply, detect),
+        info.turn_from ? h('div', { class: 'muted' }, `Orientation was found from ${info.turn_from}. If the nose points left, turn it by another 180°.`) : null,
         h('div', { class: 'muted' }, `Now ${info.extents[0]} × ${info.extents[2]} × ${info.extents[1]} m (L × W × H); `
           + `straightened by ${info.yaw_degrees}° and ${info.shift_mm} mm.`)),
-      h('div', { class: 'panel' }, h('h2', {}, 'Wheels ', help('Drag the red circles onto the wheels in the picture, or type the values.')),
+      h('div', { class: 'panel' }, h('h2', {}, 'Check the wheels'),
+        h('p', {}, 'The build cuts the lumpy wheels off the generated mesh and puts four clean, round game wheels in their place. These two red circles tell it where.'),
+        h('p', { class: 'muted' }, 'They are placed for you. If each circle covers a tyre, there is nothing to do. If not, drag it left or right onto the tyre (saved when you let go). Wrong size: change the radius below.'),
         canvas.svg,
-        h('div', { class: 'fields' }, WHEELS.map(([key, label]) => field(label, inputs[key])))),
+        h('div', { class: 'fields' }, WHEELS.map(([key, label]) => field(label, inputs[key], WHEEL_TIPS[key])))),
       nextButton('outlines', 'Next: draw the outlines →'));
     drawWheels();
     requestAnimationFrame(drawWheels);

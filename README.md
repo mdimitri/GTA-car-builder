@@ -30,9 +30,11 @@ a control does. The 3D views have buttons for the 3/4, front, side, rear and top
 4. While it runs, coarse previews of the shape appear in the 3D view. Afterwards look at the mesh, download the GLB,
    read the run manifest. **Job history** lists every job.
 5. **Make game model** on a finished job:
-   - **Size and wheels**: type length, width, height and wheel size. If the side view shows the
-     front or the back of the car, use **Turn the mesh** (0, 90, 180 or 270 degrees); choose the kept half if needed;
-     drag the wheel circles onto the wheels. The photographed half is mirrored to make the other one.
+   - **Size and wheels**: type length, width, height and wheel size. The orientation and
+     the photographed half are found from the camera of your photo; if the side view still shows the car wrongly,
+     use **Turn the mesh** or **Detect orientation**. Proportions are kept by default (only the length is matched).
+     The two wheel circles say where the build puts its clean game wheels; drag them onto the tyres only if they are
+     off. The photographed half is mirrored to make the other one.
    - **Outlines**: draw windows, screens, lamps, plates, bumpers, dark trim and door lines on side, front and rear
      views with a metre grid. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.

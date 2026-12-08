@@ -23,6 +23,35 @@ def to_game(vertices, front_flip=False, turn=0):
     return v
 
 
+def orientation(vertices, camera=None):
+    """Which way a shape mesh faces: {turn, side, source} for to_game and half_mesh.
+
+    The length is the longer ground axis. Which end is the front comes from the camera fitted to the photo
+    (a front 3/4 photo is taken from the front); without a usable camera, from the lower of the two ends.
+    The side to keep is the one the camera saw.
+    """
+    v = np.asarray(vertices, np.float64)
+    size = np.ptp(v, axis=0)
+    axis = 0 if size[0] > size[2] else 2
+    toward = None
+    if camera:
+        yaw, pitch = np.radians(camera["yaw"]), np.radians(camera["pitch"])
+        toward = np.array((np.sin(yaw) * np.cos(pitch), np.sin(pitch), np.cos(yaw) * np.cos(pitch)))
+    if toward is not None and abs(toward[axis]) >= 0.25:
+        sign, source = np.sign(toward[axis]), "the camera of the photo"
+    else:  # hoods are lower than tails
+        along = (v[:, axis] - v[:, axis].min()) / size[axis]
+        sign = 1.0 if v[along > 0.85, 1].max() <= v[along < 0.15, 1].max() else -1.0
+        source = "the shape (the lower end is taken as the front)"
+    # which turn brings the model-frame direction of the front to +x
+    turn = {(2, 1): 0, (0, -1): 90, (2, -1): 180, (0, 1): 270}[axis, int(sign)]
+    side = 1
+    if toward is not None:
+        seen = to_game(toward[None], turn=turn)[0, 2]
+        side = -1 if seen < -0.25 else 1
+    return {"turn": turn, "side": side, "source": source}
+
+
 def scale_to(v, length, width, height, fit="box"):
     """Centre, put on the ground and scale. fit="box" matches all three sizes, "length" keeps proportions."""
     low, high = v.min(0), v.max(0)

@@ -48,12 +48,12 @@ def check_align(body, base):
     if "front_flip" in body:
         align["front_flip"] = bool(body["front_flip"])
     if "turn" in body:
-        if body["turn"] not in (0, 90, 180, 270):
-            raise HTTPException(422, "turn: must be 0, 90, 180 or 270")
+        if body["turn"] not in (0, 90, 180, 270, "auto"):
+            raise HTTPException(422, "turn: must be 0, 90, 180, 270 or auto")
         align["turn"] = body["turn"]
     if "side" in body:
-        if body["side"] not in (1, -1):
-            raise HTTPException(422, "side: must be 1 (right) or -1 (left)")
+        if body["side"] not in (1, -1, "auto"):
+            raise HTTPException(422, "side: must be 1 (right), -1 (left) or auto")
         align["side"] = body["side"]
     if "fit" in body:
         if body["fit"] not in ("box", "length"):
@@ -120,6 +120,16 @@ def register(app, db, store, data, state, need, scorer):
                 logs.event(f"model-{model_id}", "%s failed: %s", request["task"], exc, level=logging.ERROR)
                 raise HTTPException(422, str(exc))
 
+    def camera_of(job):
+        """The camera fitted to the job's photo, fitting it now if needed; None if that fails."""
+        if not job.get("camera"):
+            try:
+                job = scorer.score(job["id"])
+            except (ValueError, TaskError) as exc:
+                log.warning("no camera for job %s, orientation comes from the shape alone: %s", job["id"], exc)
+                return None
+        return job["camera"]
+
     def prepare(model_id, job, align):
         """Prepare into a scratch folder and swap in only on success, so a failure changes nothing."""
         mesh = store.path(job["output_sha256"], "glb")
@@ -128,7 +138,11 @@ def register(app, db, store, data, state, need, scorer):
         folder = folder_of(model_id)
         scratch = folder / "new"
         shutil.rmtree(scratch, ignore_errors=True)
-        info = task(scratch, {"task": "prepare", "mesh": str(mesh), **align}, model_id)
+        request = {"task": "prepare", "mesh": str(mesh), **align}
+        if "auto" in (align.get("turn"), align["side"]):
+            request["camera"] = camera_of(job)
+        info = task(scratch, request, model_id)
+        align.update({k: info[k] for k in ("turn", "side", "front_flip")})  # "auto" becomes what was found
         for name in PREPARED_FILES:
             (scratch / name).replace(folder / name)
         shutil.rmtree(scratch, ignore_errors=True)
@@ -198,13 +212,15 @@ def register(app, db, store, data, state, need, scorer):
             return {"id": existing["id"]}
         profile = state["settings"]["profile"]
         align = check_align(body, {"dims": {k: profile[k] for k in DIMENSIONS}, "front_flip": False,
-                                   "side": 1, "fit": "box"})
+                                   "turn": "auto", "side": "auto",
+                                   # the profile's sizes are generic, so only real sizes may stretch the mesh
+                                   "fit": "box" if body.get("dims") else "length"})
         model_id = db.insert("model", vehicle_id=job["vehicle_id"], job_id=job["id"], align=align, deleted=1)
         logs.event(f"model-{model_id}", "created from shape job %s (mesh sha %s), alignment %s", job["id"],
                    job["output_sha256"][:16], align)
         folder_of(model_id).mkdir(parents=True, exist_ok=True)
         info = prepare(model_id, job, align)  # on failure the row stays hidden
-        db.update("model", model_id, info=info, wheels=info["wheels"], deleted=0)
+        db.update("model", model_id, align=align, info=info, wheels=info["wheels"], deleted=0)
         return {"id": model_id}
 
     @app.get("/api/models/{model_id}")

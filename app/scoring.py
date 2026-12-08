@@ -79,7 +79,7 @@ class Scorer:
             profile = self.settings()["profile"]
             dims = model["align"]["dims"] if model else {k: profile[k] for k in DIMENSIONS}
             # the mesh faces the way its game model says it does
-            turn = (model["align"].get("turn", 0) + (180 if model["align"].get("front_flip") else 0)) % 360 if model else 0
+            turn = (model["align"].get("turn", 0) + (180 if model["align"].get("front_flip") else 0)) % 360 if model else None
             folder = self.root / str(job_id)
             shutil.rmtree(folder, ignore_errors=True)
             result = run_task(folder, {"task": "score", "mesh": str(mesh), "cutout": str(image), "dims": dims,
