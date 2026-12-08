@@ -102,9 +102,13 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const detect = alignButton('Detect orientation', '', { turn: 'auto', side: 'auto' });
     // a car is longer than it is wide; if not, it was prepared facing the wrong way
     const sideways = model.info.extents[2] > model.info.extents[0];
-    const wrong = sideways ? h('div', { class: 'panel' },
-      h('p', { class: 'warn' }, 'This mesh is turned sideways: it came out wider than it is long, so the pictures and wheel positions below are wrong.'),
-      alignButton('Fix orientation', 'primary big', { turn: 'auto', side: 'auto', fit: 'length' })) : null;
+    // a sliver, or hardly any triangles: prepared before debris was removed from shape meshes
+    const damaged = model.info.extents[2] < 0.15 * model.info.extents[0] || model.info.faces < 200;
+    const wrong = sideways || damaged ? h('div', { class: 'panel' },
+      h('p', { class: 'warn' }, damaged
+        ? 'This mesh was prepared wrongly: most of the car is missing. Prepare it again.'
+        : 'This mesh is turned sideways: it came out wider than it is long, so the pictures and wheel positions below are wrong.'),
+      alignButton(damaged ? 'Prepare again' : 'Fix orientation', 'primary big', { turn: 'auto', side: 'auto', fit: 'length' })) : null;
 
     const inputs = Object.fromEntries(WHEELS.map(([key]) => [key, h('input', { type: 'number', step: 0.01, value: model.wheels[key] })]));
     const canvas = stage(id, 'side', model.info.views.side, model.stamp);

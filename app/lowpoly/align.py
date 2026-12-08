@@ -34,7 +34,7 @@ def orientation(vertices, camera=None):
     size = np.ptp(v, axis=0)
     axis = 0 if size[0] > size[2] else 2
     toward = None
-    if camera:
+    if camera and camera.get("iou", 1.0) >= 0.85:  # a poor match says nothing about the direction
         yaw, pitch = np.radians(camera["yaw"]), np.radians(camera["pitch"])
         toward = np.array((np.sin(yaw) * np.cos(pitch), np.sin(pitch), np.cos(yaw) * np.cos(pitch)))
     if toward is not None and abs(toward[axis]) >= 0.25:

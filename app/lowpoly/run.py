@@ -110,7 +110,7 @@ def reduce_faces(v, f, target):
 
 
 def load_mesh(path):
-    """The shape mesh with doubled vertices merged, in the model's own frame."""
+    """The shape mesh with doubled vertices merged and debris removed, in the model's own frame."""
     import trimesh
 
     mesh = trimesh.load(path, force="mesh", process=False)
@@ -118,7 +118,12 @@ def load_mesh(path):
     if not len(f):
         raise ValueError("the shape mesh is empty")
     merged = trimesh.Trimesh(v, f, process=True)
-    return np.asarray(merged.vertices, np.float64), np.asarray(merged.faces, np.int64)
+    from .clean import main_parts
+
+    v, f, removed = main_parts(np.asarray(merged.vertices, np.float64), np.asarray(merged.faces, np.int64))
+    if removed:
+        step(f"removed {removed} triangles of loose debris, {len(f)} left")
+    return v, f
 
 
 def oriented(v, request):
@@ -273,6 +278,8 @@ def score_mesh(folder, request):
     photo, alpha = load_cutout(request["cutout"])
     small_v, small_f = reduce_faces(v, f, 5000)
     t = step(f"mesh {len(f)} faces, {len(small_f)} for the camera fit; cutout {alpha.shape[::-1]}", t)
+    if np.any(np.abs(np.ptp(small_v, axis=0) - np.ptp(v, axis=0)) > 0.05 * np.ptp(v, axis=0).max()):
+        raise ValueError("reducing the mesh changed its size; the shape mesh is damaged")
     calls = [0]
 
     def progress(text):

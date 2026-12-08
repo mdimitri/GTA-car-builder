@@ -51,6 +51,18 @@ def watch_parent(pid):
     threading.Thread(target=loop, daemon=True).start()
 
 
+def without_debris(mesh):
+    """(the mesh without loose slivers, how many triangles went)."""
+    import numpy as np
+    import trimesh
+
+    from .lowpoly.clean import main_parts
+
+    merged = trimesh.Trimesh(mesh.vertices, mesh.faces, process=True)
+    v, f, removed = main_parts(np.asarray(merged.vertices), np.asarray(merged.faces))
+    return (trimesh.Trimesh(v, f, process=False) if removed else mesh), removed
+
+
 def mesh_metrics(mesh):
     metrics = {
         "triangles": len(mesh.faces),
@@ -210,6 +222,9 @@ class Model:
         note(f"generated: {stats}")
         say("writing the mesh")
         start = time.time()
+        mesh, removed = without_debris(mesh)
+        stats["debris_triangles_removed"] = removed
+        note(f"removed {removed} triangles of loose debris")
         mesh.export(out)
         note(f"mesh written in {time.time() - start:.1f} s ({out.stat().st_size} bytes)")
         stats["model_load_seconds"] = self.load_seconds

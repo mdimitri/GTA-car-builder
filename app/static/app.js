@@ -64,6 +64,7 @@ function scoreCell(job, refresh) {
   return h('div', {},
     h('div', {}, job.best ? h('span', { class: 'badge state-succeeded' }, 'best') : null, job.best ? ' ' : '', h('b', {}, `score ${score.total}`)),
     h('div', { class: 'muted' }, `silhouette IoU ${score.iou} · mirror ${score.mirror_mm} mm · wheels ${score.wheel_mm} mm`),
+    score.iou < 0.9 ? h('div', { class: 'warn' }, 'Poor match with the photo. Press "Score again"; if it stays low, open the picture below and check the cutout and the shape.') : null,
     h('a', { href: `/api/jobs/${job.id}/overlay.jpg?s=${score.overlay.slice(0, 8)}`, target: '_blank', title: 'The photo with the fitted silhouette' },
       h('img', { class: 'overlay-thumb', src: `/api/jobs/${job.id}/overlay.jpg?s=${score.overlay.slice(0, 8)}`, alt: 'photo with the fitted silhouette' })),
     run);

@@ -121,8 +121,8 @@ def register(app, db, store, data, state, need, scorer):
                 raise HTTPException(422, str(exc))
 
     def camera_of(job):
-        """The camera fitted to the job's photo, fitting it now if needed; None if that fails."""
-        if not job.get("camera"):
+        """The camera fitted to the job's photo, fitting it now if needed or poor; None if that fails."""
+        if not job.get("camera") or job["camera"]["iou"] < 0.9:
             try:
                 job = scorer.score(job["id"])
             except (ValueError, TaskError) as exc:
@@ -355,7 +355,7 @@ def register(app, db, store, data, state, need, scorer):
         """Paint, roof and trim colour from the photo. They are only suggestions until saved."""
         model = need("model", model_id)
         job = db.get("job", model["job_id"])
-        if not job["camera"]:
+        if not job["camera"] or job["camera"]["iou"] < 0.9:
             try:
                 job = scorer.score(job["id"])
             except (ValueError, TaskError) as exc:

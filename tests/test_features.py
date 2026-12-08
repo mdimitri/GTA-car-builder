@@ -13,7 +13,7 @@ import trimesh
 from tests.test_app import HEADERS, AppCase  # sets VB_LOG_DIR before the app is imported
 
 from app import config, events, jobs, scoring, shape, variation
-from app.lowpoly import align, camera, creases, error, params, photocolour, score, smooth, spec as specs
+from app.lowpoly import align, camera, clean, creases, error, params, photocolour, score, smooth, spec as specs
 from app.lowpoly.simplify import Simplifier
 
 
@@ -139,6 +139,17 @@ class SmoothingTests(unittest.TestCase):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_loose_slivers_are_removed_from_a_shape_mesh(self):
+        body = trimesh.creation.box(extents=(1.0, 0.7, 2.0))
+        v, f = np.asarray(body.vertices), np.asarray(body.faces)
+        # what the FlashVDM decoder leaves behind: many separate triangles of no area, far outnumbering the body
+        junk = np.repeat(np.random.default_rng(1).uniform(-1, 1, (200, 1, 3)), 3, axis=1).reshape(-1, 3)
+        junk_faces = np.arange(len(junk)).reshape(-1, 3) + len(v)
+        clean_v, clean_f, removed = clean.main_parts(np.concatenate((v, junk)), np.concatenate((f, junk_faces)))
+        self.assertEqual((removed, len(clean_f)), (200, len(f)))
+        np.testing.assert_allclose(np.ptp(clean_v, axis=0), (1.0, 0.7, 2.0))
+        self.assertEqual(clean.main_parts(v, f)[2], 0)
+
     def test_orientation_is_found_from_the_camera_or_the_shape(self):
         # a car lying along x with the low hood at -x, like the mesh that came out sideways
         v = np.array([(x, y, z) for x, y in ((-1, 0), (-1, .4), (1, 0), (1, .8)) for z in (-.5, .5)], float)

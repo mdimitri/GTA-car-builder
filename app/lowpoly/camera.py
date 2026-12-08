@@ -16,6 +16,7 @@ FINE_SIDE = 512
 YAW_STEP = 15
 PITCHES = (0.0, 10.0, 22.0)
 STARTS = 4
+GOOD = 0.93                # below this overlap a second, much wider search follows
 LIMITS = ((-100, 100), (-1.3, 1.3), (-0.5, 0.5), (math.log(1.6), math.log(60)), (-6, 3), (-1, 2), (-1, 2))
 STEPS = (0.15, 0.1, 0.06, 0.4, 0.07, 0.025, 0.025)
 
@@ -114,19 +115,25 @@ def fit(v, f, alpha, progress=None):
         return 1.0 - score(params, mask) + penalty
 
     coarse = shrink(alpha, SEARCH_SIDE // 2)
-    starts = []
-    for yaw in range(0, 360, YAW_STEP):
-        for pitch in PITCHES:
-            params = match_box(v, (math.radians(yaw), math.radians(pitch), 0.0, math.log(6.0), 0, 0, 0),
-                               centre, radius, coarse)
-            starts.append((score(params, coarse), len(starts), params))
-    starts.sort(reverse=True, key=lambda item: item[:2])
-    chosen = []
-    for value, _, params in starts:      # the best few that are not nearly the same view
-        if all(abs(math.remainder(params[0] - other[0], 2 * math.pi)) > math.radians(20) for other in chosen):
-            chosen.append(params)
-        if len(chosen) == STARTS:
-            break
+
+    def sweep(yaw_step, pitches, distances, count, apart):
+        """The best few starting views of a sweep over directions that are not nearly the same view."""
+        starts = []
+        for yaw in range(0, 360, yaw_step):
+            for pitch in pitches:
+                for distance in distances:
+                    params = match_box(v, (math.radians(yaw), math.radians(pitch), 0.0, math.log(distance), 0, 0, 0),
+                                       centre, radius, coarse)
+                    starts.append((score(params, coarse), len(starts), params))
+        starts.sort(reverse=True, key=lambda item: item[:2])
+        chosen = []
+        for _, _, params in starts:
+            if all(abs(math.remainder(params[0] - other[0], 2 * math.pi)) > math.radians(apart)
+                   or abs(params[1] - other[1]) > math.radians(apart) for other in chosen):
+                chosen.append(params)
+            if len(chosen) == count:
+                break
+        return chosen
 
     def search(start, mask, steps, iterations):
         simplex = np.vstack((start, start + np.diag(steps)))
@@ -135,8 +142,23 @@ def fit(v, f, alpha, progress=None):
         return found.x, found.fun
 
     mask = shrink(alpha, SEARCH_SIDE)
+    chosen = sweep(YAW_STEP, PITCHES, (6.0,), STARTS, 20)
     state["best"] = 0.0
-    best = min((search(start, mask, STEPS, 350) for start in chosen), key=lambda item: item[1])[0]
+    best, lowest = min((search(start, mask, STEPS, 350) for start in chosen), key=lambda item: item[1])
+    passes = 1
+    if 1.0 - lowest < GOOD:
+        passes = 2
+        if progress:
+            progress(f"Camera fit: only IoU {1.0 - lowest:.3f} so far, searching much wider")
+        starts = sweep(5, (-10.0, 0.0, 10.0, 22.0, 35.0), (3.0, 8.0, 20.0), 12, 12) + [best]
+        found = min((search(start, mask, STEPS, 450) for start in starts), key=lambda item: item[1])
+        if found[1] < lowest:
+            best, lowest = found
+        for _ in range(4):  # Nelder-Mead stalls: start again around the best until it stops improving
+            found = search(best, mask, STEPS, 450)
+            if found[1] > lowest - 0.002:
+                break
+            best, lowest = found
     fine = shrink(alpha, FINE_SIDE)
     state["best"] = 0.0
     best = search(best, fine, np.array(STEPS) / 4, 250)[0]
@@ -151,7 +173,7 @@ def fit(v, f, alpha, progress=None):
             "focal": round(max(width, height) * math.exp(log_scale + log_distance), 2),  # pixels of the photo
             "cx": round(cx, 5), "cy": round(cy, 5), "width": int(width), "height": int(height),
             "centre": [round(float(x), 5) for x in centre], "radius": round(radius, 5),
-            "params": [float(x) for x in best], "iou": round(final, 4), "evaluations": state["evaluations"]}
+            "params": [float(x) for x in best], "iou": round(final, 4), "evaluations": state["evaluations"], "passes": passes}
 
 
 def apply(camera, points, size=None):
