@@ -35,6 +35,38 @@ def grid(columns, rows, height):
     return v, np.concatenate((np.column_stack((a, c, b)), np.column_stack((a, d, c))))
 
 
+def car_on_plate(plate=None):
+    """A body with mirrors and four wheels (+Y up, length along Z); plate = (width, length, height of its middle)."""
+    pieces = [box((0.8, 0.35, 2.0), 5, (0, 0.325, 0)), box((1.0, 0.05, 0.1), 3, (0, 0.4, 0.5))]
+    pieces += [box((0.15, 0.2, 0.3), 3, (x, 0.1, z)) for x in (-0.33, 0.33) for z in (-0.65, 0.65)]
+    if plate:
+        pieces.append(box((plate[0], 0.01, plate[1]), 6, (0, plate[2], 0)))
+    v, f, offset = [], [], 0
+    for points, faces in pieces:
+        v.append(points)
+        f.append(faces + offset)
+        offset += len(points)
+    return np.concatenate(v), np.concatenate(f)
+
+
+class PlateTests(unittest.TestCase):
+    def test_a_plate_under_the_car_is_removed(self):
+        _, bare = car_on_plate()
+        for plate in ((1.4, 1.8, 0.03), (0.8, 1.9, 0.016)):  # sticking out at the sides, and hidden under the car
+            v, f = car_on_plate(plate)
+            out_v, out_f, removed = clean.without_plate(v, f)
+            self.assertGreater(removed, 0, plate)
+            self.assertAlmostEqual(np.ptp(out_v[:, 0]), 1.0, places=6)   # the mirrors, not the plate, are widest
+            self.assertAlmostEqual(out_v[:, 1].min(), 0.0, places=6)     # the tyres still reach the ground
+            self.assertAlmostEqual(out_v[:, 1].max(), 0.5, places=6)
+            self.assertGreater(len(out_f), 0.9 * len(bare))
+
+    def test_a_car_without_a_plate_is_left_alone(self):
+        v, f = car_on_plate()
+        self.assertIsNone(clean.plate_levels(v, f))
+        self.assertEqual(clean.without_plate(v, f)[2], 0)
+
+
 class SettingsTests(unittest.TestCase):
     def test_build_settings_table(self):
         values = params.defaults(config.DEFAULTS["profile"])

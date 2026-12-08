@@ -51,16 +51,16 @@ def watch_parent(pid):
     threading.Thread(target=loop, daemon=True).start()
 
 
-def without_debris(mesh):
-    """(the mesh without loose slivers, how many triangles went)."""
+def clean_mesh(mesh):
+    """(the mesh of the car alone, debris triangles removed, baseplate triangles removed)."""
     import numpy as np
     import trimesh
 
-    from .lowpoly.clean import main_parts
+    from .lowpoly.clean import car_only
 
     merged = trimesh.Trimesh(mesh.vertices, mesh.faces, process=True)
-    v, f, removed = main_parts(np.asarray(merged.vertices), np.asarray(merged.faces))
-    return (trimesh.Trimesh(v, f, process=False) if removed else mesh), removed
+    v, f, debris, plate = car_only(np.asarray(merged.vertices), np.asarray(merged.faces))
+    return (trimesh.Trimesh(v, f, process=False) if debris or plate else mesh), debris, plate
 
 
 def mesh_metrics(mesh):
@@ -222,9 +222,10 @@ class Model:
         note(f"generated: {stats}")
         say("writing the mesh")
         start = time.time()
-        mesh, removed = without_debris(mesh)
-        stats["debris_triangles_removed"] = removed
-        note(f"removed {removed} triangles of loose debris")
+        mesh, debris, plate = clean_mesh(mesh)
+        stats["debris_triangles_removed"] = debris
+        stats["plate_triangles_removed"] = plate
+        note(f"removed {debris} triangles of loose debris and {plate} of a baseplate")
         mesh.export(out)
         note(f"mesh written in {time.time() - start:.1f} s ({out.stat().st_size} bytes)")
         stats["model_load_seconds"] = self.load_seconds

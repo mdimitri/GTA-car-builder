@@ -110,7 +110,7 @@ def reduce_faces(v, f, target):
 
 
 def load_mesh(path):
-    """The shape mesh with doubled vertices merged and debris removed, in the model's own frame."""
+    """The shape mesh with doubled vertices merged and debris and any plate under the car removed, in the model's own frame."""
     import trimesh
 
     mesh = trimesh.load(path, force="mesh", process=False)
@@ -118,11 +118,13 @@ def load_mesh(path):
     if not len(f):
         raise ValueError("the shape mesh is empty")
     merged = trimesh.Trimesh(v, f, process=True)
-    from .clean import main_parts
+    from .clean import car_only
 
-    v, f, removed = main_parts(np.asarray(merged.vertices, np.float64), np.asarray(merged.faces, np.int64))
-    if removed:
-        step(f"removed {removed} triangles of loose debris, {len(f)} left")
+    v, f, debris, plate = car_only(np.asarray(merged.vertices, np.float64), np.asarray(merged.faces, np.int64))
+    if debris:
+        step(f"removed {debris} triangles of loose debris")
+    if plate:
+        step(f"removed a plate under the car: {plate} triangles, {len(f)} left")
     return v, f
 
 
