@@ -556,7 +556,7 @@ export function createViewer(container) {
           bounds.set(u0, v0, u1, v1);
           const pen = canvas.getContext('2d');
           pen.clearRect(0, 0, canvas.width, canvas.height);
-          for (const { colour, points } of items[name]) {
+          for (const { colour, edge, points } of items[name]) {
             pen.beginPath();
             points.forEach(([u, v], k) => {
               const x = ((u - u0) / (u1 - u0)) * canvas.width;
@@ -566,6 +566,11 @@ export function createViewer(container) {
             pen.closePath();
             pen.fillStyle = colour;
             pen.fill();
+            if (edge) {
+              pen.strokeStyle = edge;
+              pen.lineWidth = 3;
+              pen.stroke();
+            }
           }
           texture.needsUpdate = true;
         });

@@ -23,7 +23,9 @@ const KINDS = { // kind: [views it may be drawn in, colour, label]
 // Parts the build adds as small shapes of their own: placed and sized by the box around the outline.
 const ADDED = ['handle', 'mirror', 'wiper', 'exhaust'];
 const ONE_SIDED = ['wiper', 'exhaust']; // not mirrored to the other half
-const SOURCES = { photo: 'found in the photo', shape: 'taken from the shape', typical: 'guessed: the usual place' };
+const SOURCES = { photo: 'found in the photo', shape: 'taken from the shape', typical: 'guessed: the usual place', segment: 'matched to the segmented triangles' };
+// Kinds that can be several elements acting as one part, such as a headlight with a lens, an indicator and a dark insert.
+const GROUPABLE = ['window', 'screen', 'lamp', 'indicator', 'plate', 'bumper', 'trim', 'grille', 'skirt', 'arch_trim', 'window_trim'];
 // Ready-made elements: starting shapes sized to the car, to be dragged and resized into place.
 // L length, H height, W half width of the body; side view u = forward, front and rear u = right of centre.
 const box = (u0, v0, u1, v1) => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
@@ -75,13 +77,27 @@ const LAMPS = { front: '#fffad6', rear: '#de1622', side: '#ff9614' };
 const ORDER = ['skirt', 'arch_trim', 'bumper', 'trim', 'window_trim', 'door_line', 'grille', 'plate', 'lamp', 'indicator', 'window', 'screen',
   'handle', 'mirror', 'wiper', 'exhaust']; // later wins
 
+// The shapes in the order they are painted, as paint_order in app/lowpoly/spec.py: a group is painted as a whole,
+// where its highest kind belongs, and in its own order inside.
+function paintOrder(shapes) {
+  const top = new Map();
+  for (const s2 of shapes) {
+    if (s2.group) top.set(`${s2.view} ${s2.group}`, Math.max(top.get(`${s2.view} ${s2.group}`) ?? 0, ORDER.indexOf(s2.kind)));
+  }
+  const place = (s2) => (s2.group ? [top.get(`${s2.view} ${s2.group}`), s2.group] : [ORDER.indexOf(s2.kind), 0]);
+  return shapes.map((s2, i) => ({ s2, i, at: place(s2) }))
+    .sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.i - b.i).map(({ s2, i }) => ({ shape: s2, index: i }));
+}
+
 // { side: [{ colour, points }], front, rear } for the 3D viewer; a door line becomes thin strips.
-// distinct: every kind in its outline colour, to tell the parts apart; else in the colours of the built model
-export function elementsOf(spec, distinct = false) {
+// distinct: every kind in its outline colour, to tell the parts apart; else in the colours of the built model.
+// marked: indices of the shapes to edge in pink (the chosen element or part).
+export function elementsOf(spec, distinct = false, marked = []) {
   const out = { side: [], front: [], rear: [] };
-  [...spec.shapes].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)).forEach((shape) => {
+  paintOrder(spec.shapes).forEach(({ shape, index }) => {
     const colour = distinct ? KINDS[shape.kind][1] : (shape.kind === 'lamp' ? LAMPS[shape.view] : BUILT[shape.kind]);
-    if (shape.kind !== 'door_line') { out[shape.view].push({ colour, points: shape.points }); return; }
+    const edge = marked.includes(index) ? '#ff2d95' : undefined;
+    if (shape.kind !== 'door_line') { out[shape.view].push({ colour, edge, points: shape.points }); return; }
     shape.points.slice(1).forEach(([bu, bv], i) => {
       const [au, av] = shape.points[i];
       const length = Math.hypot(bu - au, bv - av) || 1;
@@ -128,6 +144,8 @@ export function outlineEditor(model, onSaved) {
   const chosen = h('div', {});    // about the selected shape
   let problems = [];
   let busy = false;
+  let together = true;  // move and resize the elements of a part as one
+  let joining = -1;     // the element that the next one clicked joins
   const watchers = new Set(); // told after every change, for the editor on the 3D model
   let canvas = null;
   let target = null; // the crease point the pointer would snap to
@@ -248,12 +266,115 @@ export function outlineEditor(model, onSaved) {
     }
   }
 
+  // ---------------------------------------------------------------- parts made of several elements
+  // the elements that are one part with this one, itself included
+  const members = (index) => {
+    const shape = spec.shapes[index];
+    if (!shape) return [];
+    if (!shape.group) return [index];
+    return spec.shapes.map((s2, i) => i).filter((i) => spec.shapes[i].group === shape.group && spec.shapes[i].view === shape.view);
+  };
+  const moving = (index) => (together ? members(index) : (spec.shapes[index] ? [index] : []));
+  const freeGroup = () => 1 + Math.max(0, ...spec.shapes.map((s2) => s2.group || 0));
+  // a group of one is no group
+  const tidyGroups = () => {
+    spec.shapes.forEach((s2, i) => { if (s2.group && members(i).length < 2) delete s2.group; });
+  };
+
+  // a new element inside the chosen one, covering it, to be dragged and reshaped
+  function addElement(kind) {
+    const base = spec.shapes[selected];
+    if (busy || !base || !GROUPABLE.includes(base.kind) || !KINDS[kind][0].includes(base.view)) return;
+    remember();
+    own(base);
+    base.group = base.group || freeGroup();
+    const { u0, u1, v0, v1 } = extent(base.points);
+    const [cu, cv, du, dv] = [(u0 + u1) / 2, (v0 + v1) / 2, Math.max(0.02, (u1 - u0) * 0.22), Math.max(0.015, (v1 - v0) * 0.22)];
+    const points = box(cu - du, cv - dv, cu + du, cv + dv).map(([u, v]) => [Number(u.toFixed(3)), Number(v.toFixed(3))]);
+    spec.shapes.push({ kind, view: base.view, group: base.group, points });
+    selected = spec.shapes.length - 1;
+    corner = -1;
+    together = false; // the new one is to be placed by itself
+    changed();
+  }
+
+  function join(index) {
+    const first = spec.shapes[joining];
+    const other = spec.shapes[index];
+    joining = -1;
+    if (!first || !other || first === other) return;
+    if (first.view !== other.view || !GROUPABLE.includes(other.kind)) {
+      toast('Only surface elements of the same view can be one part.', true);
+      return;
+    }
+    remember();
+    const group = first.group || other.group || freeGroup();
+    for (const i of [...members(index), ...members(spec.shapes.indexOf(first))]) {
+      own(spec.shapes[i]);
+      spec.shapes[i].group = group;
+    }
+    together = true;
+    changed();
+  }
+
+  function leaveGroup() {
+    const shape = spec.shapes[selected];
+    if (busy || !shape?.group) return;
+    remember();
+    delete shape.group;
+    tidyGroups();
+    changed();
+  }
+
+  // later in the list covers earlier inside a part
+  function toFront() {
+    if (busy || !spec.shapes[selected]) return;
+    remember();
+    const [shape] = spec.shapes.splice(selected, 1);
+    own(shape);
+    spec.shapes.push(shape);
+    selected = spec.shapes.length - 1;
+    changed();
+  }
+
+  function removeAll() {
+    if (busy || !spec.shapes[selected]) return;
+    const gone = members(selected);
+    remember();
+    spec.shapes = spec.shapes.filter((_, i) => !gone.includes(i));
+    selected = -1;
+    corner = -1;
+    changed();
+  }
+
+  // buttons for the chosen element: what it belongs to and what can be added
+  function groupBar() {
+    const shape = spec.shapes[selected];
+    if (!shape || !GROUPABLE.includes(shape.kind)) return null;
+    const count = members(selected).length;
+    const kind = h('select', {}, GROUPABLE.filter((k) => KINDS[k][0].includes(shape.view))
+      .map((k) => h('option', { value: k }, k === 'trim' ? 'Dark insert (trim)' : KINDS[k][2])));
+    // what is usually added: an indicator to a lamp, else a lamp where the view has one, else the same kind
+    kind.value = shape.kind === 'lamp' ? 'indicator' : (KINDS.lamp[0].includes(shape.view) && shape.kind === 'indicator' ? 'lamp' : shape.kind);
+    const whole = h('input', { type: 'checkbox', checked: together });
+    whole.addEventListener('change', () => { together = whole.checked; draw(); });
+    return h('div', { class: 'row tight' },
+      h('span', {}, count > 1 ? `Part of ${count} elements. ` : 'One element. '),
+      kind, h('button', { class: 'small', onclick: () => addElement(kind.value) }, 'Add element to this part'),
+      h('button', { class: 'small', onclick: () => { joining = selected; toast('Now click the element that belongs to this one.'); } }, 'Join with another'),
+      count > 1 ? h('button', { class: 'small', onclick: leaveGroup }, 'Take out of the part') : null,
+      count > 1 ? h('button', { class: 'small', onclick: toFront }, 'On top') : null,
+      count > 1 ? h('button', { class: 'small', onclick: removeAll }, 'Remove whole part') : null,
+      count > 1 ? h('label', {}, whole, 'move and resize together') : null,
+      help('For a lamp made of several pieces: each element has its own outline and kind, and the later one covers the earlier one where they overlap.'));
+  }
+
   function remove() {
     const shape = spec.shapes[selected];
     if (busy || !shape) return;
     remember();
     if (corner >= 0 && shape.points.length > (isLine(shape) ? 2 : 3)) { shape.points.splice(corner, 1); own(shape); }
-    else { spec.shapes.splice(selected, 1); selected = -1; }
+    else { spec.shapes.splice(selected, 1); selected = -1; tidyGroups(); }
     corner = -1;
     changed();
   }
@@ -282,7 +403,7 @@ export function outlineEditor(model, onSaved) {
           dot.dataset.corner = i;
           items.push(dot);
         });
-        const { u1, v0 } = extent(shape.points);
+        const { u1, v0 } = extent(moving(index).flatMap((i) => spec.shapes[i].points));
         const grip = s('rect', { x: u1 + px * 6, y: -v0 + px * 6, width: px * 14, height: px * 14, class: 'handle grip', stroke: colour });
         grip.dataset.resize = '1';
         items.push(grip);
@@ -332,6 +453,7 @@ export function outlineEditor(model, onSaved) {
     if (busy || !list.length) return;
     remember();
     spec.shapes = spec.shapes.filter((_, index) => !list.includes(index));
+    tidyGroups();
     selected = -1;
     corner = -1;
     changed();
@@ -339,14 +461,15 @@ export function outlineEditor(model, onSaved) {
 
   function review() {
     const list = proposals();
-    const now = JSON.stringify([selected, list.map(({ shape, index }) => [index, shape.source, shape.confidence]), problems]);
+    const now = JSON.stringify([selected, together, spec.shapes[selected]?.kind, spec.shapes[selected]?.group,
+      members(selected).length, list.map(({ shape, index }) => [index, shape.source, shape.confidence]), problems]);
     if (now === reviewed) return; // rebuilding on every pointer move would eat clicks
     reviewed = now;
     const shape = spec.shapes[selected];
-    chosen.replaceChildren(...(shape?.source ? [h('div', { class: 'row tight' },
+    chosen.replaceChildren(...[shape?.source ? h('div', { class: 'row tight' },
       h('span', {}, h('b', {}, KINDS[shape.kind][2]), ` — ${SOURCES[shape.source]}, ${Math.round(shape.confidence * 100)}% sure. `),
       h('button', { class: 'small', onclick: () => accept([selected]) }, 'Looks right'),
-      h('button', { class: 'small', onclick: remove }, 'Remove'))] : []));
+      h('button', { class: 'small', onclick: remove }, 'Remove')) : null, groupBar()].filter(Boolean));
     const guesses = list.filter(({ shape: s2 }) => s2.source === 'typical').map(({ index }) => index);
     const parts = [];
     if (list.length) {
@@ -354,7 +477,7 @@ export function outlineEditor(model, onSaved) {
       const unsure = [...list].sort((a, b) => a.shape.confidence - b.shape.confidence);
       parts.push(h('div', { class: 'row tight' },
         h('span', {}, h('b', {}, `${list.length} proposals to check: `),
-          `${count('photo')} found in the photo, ${count('shape')} from the shape, ${count('typical')} guessed.`),
+          `${count('segment') ? `${count('segment')} matched to segmented triangles, ` : ''}${count('photo')} found in the photo, ${count('shape')} from the shape, ${count('typical')} guessed.`),
         h('button', { class: 'small', onclick: () => showShape((unsure.find(({ index }) => index > selected && spec.shapes[index].view === view) || unsure[0]).index) }, 'Show the next unsure one'),
         h('button', { class: 'small', onclick: () => accept(list.map(({ index }) => index)) }, 'Accept all'),
         guesses.length ? h('button', { class: 'small', onclick: () => drop(guesses) }, 'Remove the guesses') : null,
@@ -364,19 +487,22 @@ export function outlineEditor(model, onSaved) {
     found.replaceChildren(...parts);
   }
 
-  async function findParts() {
+  // segment: also segment the newest low-poly build and take outlines from its pieces where they agree
+  async function findParts(segment) {
     if (busy) return;
+    const segmenting = segment === true; // a click handler passes its event
     busy = true;
     draft = null;
-    status.textContent = 'Finding parts… the drawing is locked until this is done.';
+    status.textContent = segmenting ? 'Finding and segmenting… this takes a while; the drawing is locked.' : 'Finding parts… the drawing is locked until this is done.';
     watchers.forEach((tell) => tell());
     try {
       if (timer) await save(); else await saving;
-      const result = await api(`models/${model.id}/parts/detect`, { method: 'POST', json: { spec } });
+      const result = await api(`models/${model.id}/parts/detect`, { method: 'POST', json: { spec, segment: segmenting } });
       busy = false;
       remember();
       spec = result.spec;
       problems = result.problems;
+      if (result.segmented) toast(`${result.segmented.matched} of ${result.segmented.of} surface parts follow the segmented triangles; the others are where the finder put them.`);
       selected = -1;
       corner = -1;
       changed();
@@ -414,19 +540,22 @@ export function outlineEditor(model, onSaved) {
     return { u0: Math.min(...us), u1: Math.max(...us), v0: Math.min(...vs), v1: Math.max(...vs) };
   };
 
-  // Drag the square handle: stretch the whole shape, keeping its upper left corner.
+  // Drag the square handle: stretch the whole shape (or part), keeping its upper left corner.
   function resize(event) {
     const before = copy(spec);
-    const original = copy(spec.shapes[selected].points);
-    const { u0, u1, v0, v1 } = extent(original);
+    const which = moving(selected);
+    const originals = which.map((i) => copy(spec.shapes[i].points));
+    const { u0, u1, v0, v1 } = extent(originals.flat());
     canvas.svg.setPointerCapture(event.pointerId);
     let moved = false;
     const move = (e) => {
       const now = canvas.at(e);
       const ku = u1 > u0 ? Math.max(0.05, (now[0] - u0) / (u1 - u0)) : 1;
       const kv = v1 > v0 ? Math.max(0.05, (v1 - now[1]) / (v1 - v0)) : 1;
-      own(spec.shapes[selected]);
-      spec.shapes[selected].points = original.map(([u, v]) => [Number((u0 + (u - u0) * ku).toFixed(4)), Number((v1 - (v1 - v) * kv).toFixed(4))]);
+      which.forEach((i, k) => {
+        own(spec.shapes[i]);
+        spec.shapes[i].points = originals[k].map(([u, v]) => [Number((u0 + (u - u0) * ku).toFixed(4)), Number((v1 - (v1 - v) * kv).toFixed(4))]);
+      });
       moved = true;
       draw();
     };
@@ -474,23 +603,30 @@ export function outlineEditor(model, onSaved) {
     const target = event.target.dataset || {};
     if (target.resize && spec.shapes[selected]) return resize(event);
     if (target.shape === undefined) { selected = -1; corner = -1; return draw(); }
+    if (joining >= 0) { selected = joining; join(Number(target.shape)); return draw(); }
     selected = Number(target.shape);
     corner = target.corner === undefined ? -1 : Number(target.corner);
     draw();
     const before = copy(spec);
-    const original = copy(spec.shapes[selected].points);
+    const which = moving(selected);
+    const originals = which.map((i) => copy(spec.shapes[i].points));
     let moved = false;
     canvas.svg.setPointerCapture(event.pointerId);
     const move = (e) => {
       const now = canvas.at(e);
       if (!moved && Math.hypot(now[0] - raw[0], now[1] - raw[1]) < canvas.pixel() * 3) return;
       moved = true;
-      const shape = spec.shapes[selected];
-      own(shape);
       if (corner >= 0) {
+        const shape = spec.shapes[selected];
+        own(shape);
         target = e.altKey ? null : nearestCrease(now);
         shape.points[corner] = snap(now, e);
-      } else shape.points = original.map(([u, v]) => snap([u + now[0] - raw[0], v + now[1] - raw[1]], e, false));
+      } else {
+        which.forEach((i, k) => {
+          own(spec.shapes[i]);
+          spec.shapes[i].points = originals[k].map(([u, v]) => snap([u + now[0] - raw[0], v + now[1] - raw[1]], e, false));
+        });
+      }
       draw();
     };
     const up = () => {
@@ -629,17 +765,24 @@ export function outlineEditor(model, onSaved) {
       if (!shape) return '';
       return `${KINDS[shape.kind][2]}, ${shape.view}${shape.source ? ` — ${SOURCES[shape.source]}, ${Math.round(shape.confidence * 100)}% sure` : ' — yours'}`;
     },
+    members,
+    moving,
+    groupBar,
     select(index, at = -1) {
+      if (joining >= 0 && index >= 0) { selected = joining; join(index); return; }
       selected = index;
       corner = at;
       draw();
     },
     begin: () => copy(spec),
-    move(index, points) {
-      const shape = spec.shapes[index];
-      if (!shape) return;
-      own(shape);
-      shape.points = points;
+    // changes: [{ index, points }]
+    move(changes) {
+      for (const { index, points } of changes) {
+        const shape = spec.shapes[index];
+        if (!shape) continue;
+        own(shape);
+        shape.points = points;
+      }
       draw();
     },
     end(before) {

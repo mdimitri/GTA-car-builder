@@ -2,7 +2,11 @@
 
 Surface parts are cut into the body mesh. Added parts (handle, mirror, wiper, exhaust) become small clean shapes of
 their own, placed and sized by the outline's bounding box. A shape found automatically also carries "source"
-("photo", "shape" or "typical") and "confidence"; both are dropped by the editor once the user changes it.
+("photo", "shape", "typical", or "segment" when its outline follows pieces of the segmented mesh) and "confidence";
+both are dropped by the editor once the user changes it.
+
+Shapes with the same "group" number in one view are one thing made of several elements, such as a headlight with a lens,
+an indicator and a dark insert. Within a group the later element covers the earlier one, whatever its kind.
 
 side view:        u = x (forward), v = y (up), the right-hand side of the vehicle
 front, rear view: u = z (right of the vehicle), v = y; only the half u >= 0 is used and then mirrored
@@ -30,7 +34,8 @@ KINDS = {  # kind: views it may be drawn in
     "window_trim": ("side",),
 }
 ADDED_KINDS = ("handle", "mirror", "wiper", "exhaust")
-SOURCES = ("photo", "shape", "typical")
+SOURCES = ("photo", "shape", "typical", "segment")
+MAX_GROUP = 999
 LINE_KINDS = ("door_line",)
 LINE_WIDTH = 0.014
 MAX_SHAPES, MAX_POINTS = 120, 64
@@ -97,8 +102,32 @@ def validate(data):
                 item["confidence"] = round(min(1.0, max(0.0, float(shape.get("confidence", 0)))), 2)
             except (TypeError, ValueError):
                 raise ValueError(f"{where}: bad confidence")
+        if shape.get("group") is not None:
+            group = shape["group"]
+            if type(group) is not int or not 1 <= group <= MAX_GROUP:
+                raise ValueError(f"{where}: bad group")
+            item["group"] = group
         clean.append(item)
     return {"schema": SCHEMA, "shapes": clean}
+
+
+def paint_order(shapes):
+    """The indices of cut shapes in the order they are painted: a later one covers an earlier one.
+
+    A group is painted as a whole, where its highest kind belongs, and in its own order inside.
+    """
+    top = {}
+    for shape in shapes:
+        if shape.get("group"):
+            key = (shape["view"], shape["group"])
+            top[key] = max(top.get(key, 0), PRIORITY.index(shape["kind"]))
+
+    def place(index):
+        shape = shapes[index]
+        if shape.get("group"):
+            return top[(shape["view"], shape["group"])], shape["group"], index
+        return PRIORITY.index(shape["kind"]), 0, index
+    return sorted(range(len(shapes)), key=place)
 
 
 def polygons(shape):

@@ -109,8 +109,8 @@ def paint_faces(v, f, shapes):
     normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
     untouched, cache = [], {}
-    ordered = sorted(enumerate(shapes), key=lambda item: specs.PRIORITY.index(item[1]["kind"]))
-    for number, shape in ordered:
+    for number in specs.paint_order(shapes):
+        shape = shapes[number]
         view = shape["view"]
         if view not in cache:
             index, depth, bounds = view_raster(v, f, view, 0.01)
@@ -547,9 +547,13 @@ def coverage(surface, shapes, pixel=0.005):
             target |= in_polygon(points, shape["points"])
         target = target.reshape(index.shape)
         covered = target.copy()  # outlines drawn over by a higher priority shape are not gaps
-        for shape in (s for s in shapes if s["view"] == view and specs.PRIORITY.index(s["kind"])
-                      > specs.PRIORITY.index(wanted[0]["kind"]) and s["kind"] not in ("window", "screen")):
-            covered &= ~in_polygon(points, shape["points"]).reshape(index.shape)
+        order = specs.paint_order(shapes)
+        first = order.index(next(i for i, s in enumerate(shapes) if s is wanted[0]))
+        for shape in (shapes[i] for i in order[first + 1:]):
+            if shape["view"] != view or shape["kind"] in ("window", "screen"):
+                continue
+            for polygon in specs.polygons(shape):
+                covered &= ~in_polygon(points, polygon).reshape(index.shape)
         visible = index >= 0
         facing = visible & ((normal @ FACING[view])[np.where(visible, index, 0)] > 0.3)
         glass = visible & (labels[np.where(visible, index, 0)] == specs.GLASS) & facing

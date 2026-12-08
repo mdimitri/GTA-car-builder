@@ -9,20 +9,25 @@ const NOT_MIRRORED = ['wiper', 'exhaust'];
 const OUTWARD = { side: [0, 0, 1], front: [1, 0, 0], rear: [-1, 0, 0] };
 const SNAP = 0.045; // metres: how near a corner of the mesh must be to take the point
 
-// handlers: select(index, corner), begin() -> what to undo to, move(index, points), end(before),
+// handlers: select(index, corner), begin() -> what to undo to, move([{ index, points }]), end(before),
 //           insert(index, after, point), remove(), undo(), redo()
+// The square handles stretch the chosen element, or all elements of its part, keeping the opposite corner.
 export function createParts3d({ scene, camera, dom, controls, body }, handlers) {
   const group = new THREE.Group();
   scene.add(group);
   const ray = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   const dotGeometry = new THREE.SphereGeometry(1, 16, 12);
-  let state = { shapes: [], selected: -1, corner: -1, busy: false };
+  const boxGeometry = new THREE.BoxGeometry(1.7, 1.7, 1.7);
+  const isHandle = (node) => node.geometry === dotGeometry || node.geometry === boxGeometry;
+  let state = { shapes: [], selected: -1, corner: -1, busy: false, moving: [] };
   let snapping = true;
   let drag = null;
   let pressed = null; // where the button went down, to tell a click from turning the view
   let half = 1;       // the side of the car the camera is on
   let corners = null; // vertices of the body, for snapping
+  let baseline = null; // { key, triangles } of the chosen element when it was chosen
+  let tally = null;
 
   const meshes = () => {
     const found = [];
@@ -63,15 +68,37 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
   function clear() {
     for (const child of [...group.children]) {
       group.remove(child);
-      if (child.geometry !== dotGeometry) child.geometry.dispose();
+      if (!isHandle(child)) child.geometry.dispose();
       child.material.dispose();
     }
   }
 
+  // the box around the elements that move together, in view coordinates
+  function bounds(indices) {
+    const points = indices.flatMap((i) => state.shapes[i]?.points || []);
+    const us = points.map((p) => p[0]);
+    const vs = points.map((p) => p[1]);
+    return { u0: Math.min(...us), u1: Math.max(...us), v0: Math.min(...vs), v1: Math.max(...vs) };
+  }
+
+  function handle(geometry, at, colour, data) {
+    const node = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: colour, depthTest: false, transparent: true }));
+    node.position.copy(at);
+    Object.assign(node.userData, data);
+    node.renderOrder = 4;
+    const edge = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0x10141a, side: THREE.BackSide, depthTest: false, transparent: true }));
+    edge.position.copy(at);
+    edge.userData.rim = true;
+    edge.renderOrder = 3;
+    group.add(node, edge);
+  }
+
   function draw() {
     clear();
+    showTriangles();
     state.shapes.forEach((shape, index) => {
       const chosen = index === state.selected;
+      const along = !chosen && state.moving.includes(index); // moves with the chosen one
       const closed = shape.kind !== 'door_line';
       const points = closed ? [...shape.points, shape.points[0]] : shape.points;
       const line = [];
@@ -83,22 +110,18 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
         }
       }
       const drawn = new THREE.Line(new THREE.BufferGeometry().setFromPoints(line), new THREE.LineBasicMaterial({
-        color: chosen ? 0xff2d95 : (shape.source ? 0x0b63ce : 0x1c2026), depthTest: !chosen, transparent: true }));
-      drawn.renderOrder = chosen ? 3 : 1;
+        color: chosen ? 0xff2d95 : (along ? 0xff8ac4 : (shape.source ? 0x0b63ce : 0x1c2026)), depthTest: !(chosen || along), transparent: true }));
+      drawn.renderOrder = chosen || along ? 3 : 1;
       group.add(drawn);
       if (!chosen) return;
       shape.points.forEach((point, corner) => {
-        const dot = new THREE.Mesh(dotGeometry, new THREE.MeshBasicMaterial({
-          color: corner === state.corner ? 0xff2d95 : 0xffffff, depthTest: false, transparent: true }));
-        dot.position.copy(onCar(shape, point));
-        dot.userData.corner = corner;
-        dot.renderOrder = 4;
-        group.add(dot);
-        const edge = new THREE.Mesh(dotGeometry, new THREE.MeshBasicMaterial({ color: 0x10141a, side: THREE.BackSide, depthTest: false, transparent: true }));
-        edge.position.copy(dot.position);
-        edge.userData.rim = true;
-        edge.renderOrder = 3;
-        group.add(edge);
+        handle(dotGeometry, onCar(shape, point), corner === state.corner ? 0xff2d95 : 0xffffff, { corner });
+      });
+      if (shape.kind === 'door_line') return;
+      const { u0, u1, v0, v1 } = bounds(state.moving);
+      const [du, dv] = [0.05, 0.04]; // outside the outline, clear of its points
+      [[u0 - du, v0 - dv], [u1 + du, v0 - dv], [u1 + du, v1 + dv], [u0 - du, v1 + dv]].forEach(([u, v], grip) => {
+        handle(boxGeometry, onCar(shape, [shape.view === 'side' ? u : Math.max(0, u), v]), 0xff8ac4, { grip });
       });
     });
     size();
@@ -107,7 +130,7 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
   // handles keep their size on screen whatever the zoom
   function size() {
     for (const node of group.children) {
-      if (node.geometry !== dotGeometry) continue;
+      if (!isHandle(node)) continue;
       const radius = camera.position.distanceTo(node.position) * 0.0058;
       node.scale.setScalar(node.userData.rim ? radius * 1.35 : radius);
     }
@@ -201,6 +224,14 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
     return hit ? hit.object.userData.corner : -1;
   }
 
+  function gripAt(event) {
+    aim(event);
+    const hit = ray.intersectObjects(group.children.filter((c) => c.userData.grip !== undefined), false)[0];
+    return hit ? hit.object.userData.grip : -1;
+  }
+
+  const rounded = (value) => Number(value.toFixed(3));
+
   function down(event) {
     if (event.button !== 0 || state.busy) return;
     dom.focus({ preventScroll: true });
@@ -208,14 +239,18 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
     const shape = state.shapes[state.selected];
     if (!shape) return;
     const corner = cornerAt(event);
-    const at = corner >= 0 ? null : spot(event);
-    const whole = at && at.view === shape.view && (shape.kind === 'door_line'
-      ? nearestEdge(at.point, shape)[0] < 0.045 : inside(at.point, shape.points));
-    if (corner < 0 && !whole) return;
+    const grip = corner >= 0 ? -1 : gripAt(event);
+    const at = corner >= 0 || grip >= 0 ? null : spot(event);
+    const whole = at && at.view === shape.view && state.moving.some((i) => {
+      const other = state.shapes[i];
+      return other.kind === 'door_line' ? nearestEdge(at.point, other)[0] < 0.045 : inside(at.point, other.points);
+    });
+    if (corner < 0 && grip < 0 && !whole) return;
     controls.enabled = false; // this press moves the outline, not the view
     dom.setPointerCapture(event.pointerId);
     if (corner >= 0) handlers.select(state.selected, corner);
-    drag = { corner, start: at && at.point, original: shape.points.map((p) => [...p]), anchor: onCar(shape, shape.points[Math.max(0, corner)]), before: handlers.begin(), moved: false };
+    const originals = state.moving.map((index) => ({ index, points: state.shapes[index].points.map((p) => [...p]) }));
+    drag = { corner, grip, box: bounds(state.moving), start: at && at.point, originals, anchor: onCar(shape, shape.points[Math.max(0, corner)]), before: handlers.begin(), moved: false };
   }
 
   function move(event) {
@@ -226,21 +261,33 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
     const now = viewPoint(event, shape, drag.anchor);
     if (!now) return;
     drag.moved = true;
-    const points = drag.corner >= 0
-      ? shape.points.map((p, i) => (i === drag.corner ? now : p))
-      : drag.original.map(([u, v]) => [Number((u + now[0] - drag.start[0]).toFixed(3)), Number((v + now[1] - drag.start[1]).toFixed(3))]);
-    handlers.move(state.selected, points);
+    if (drag.corner >= 0) {
+      handlers.move([{ index: state.selected, points: shape.points.map((p, i) => (i === drag.corner ? now : p)) }]);
+    } else if (drag.grip >= 0) {
+      // the corner opposite the dragged one stays where it is
+      const { u0, u1, v0, v1 } = drag.box;
+      const left = drag.grip === 0 || drag.grip === 3;
+      const low = drag.grip < 2;
+      const [fixedU, fixedV] = [left ? u1 : u0, low ? v1 : v0];
+      const ku = u1 > u0 ? Math.max(0.08, (now[0] - fixedU) / ((left ? u0 : u1) - fixedU)) : 1;
+      const kv = v1 > v0 ? Math.max(0.08, (now[1] - fixedV) / ((low ? v0 : v1) - fixedV)) : 1;
+      handlers.move(drag.originals.map(({ index, points }) => ({ index,
+        points: points.map(([u, v]) => [rounded(fixedU + (u - fixedU) * ku), rounded(fixedV + (v - fixedV) * kv)]) })));
+    } else {
+      handlers.move(drag.originals.map(({ index, points }) => ({ index,
+        points: points.map(([u, v]) => [rounded(u + now[0] - drag.start[0]), rounded(v + now[1] - drag.start[1])]) })));
+    }
   }
 
   function up(event) {
     const clicked = pressed && Math.hypot(event.clientX - pressed[0], event.clientY - pressed[1]) < 4;
     pressed = null;
     if (drag) {
-      const { moved, before, corner } = drag;
+      const { moved, before, corner, grip } = drag;
       drag = null;
       controls.enabled = true;
       if (moved) handlers.end(before);
-      else if (corner < 0) handlers.select(pick(event), -1);
+      else if (corner < 0 && grip < 0) handlers.select(pick(event), -1);
       return;
     }
     if (clicked && !state.busy && event.button === 0) handlers.select(pick(event), -1);
@@ -248,7 +295,7 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
 
   function double(event) {
     const shape = state.shapes[state.selected];
-    if (!shape || state.busy || cornerAt(event) >= 0) return;
+    if (!shape || state.busy || cornerAt(event) >= 0 || gripAt(event) >= 0) return;
     const point = viewPoint(event, shape, onCar(shape, shape.points[0]));
     if (!point) return;
     const [distance, after] = nearestEdge(point, shape);
@@ -280,16 +327,72 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
   controls.addEventListener('change', turned);
   half = camera.position.z >= 0 ? 1 : -1;
 
+  // The triangles of the car with their middle inside the given elements, seen from their view: id -> corners, normal.
+  function membership(indices) {
+    const chosen = indices.map((i) => state.shapes[i]).filter((s) => s && s.kind !== 'door_line');
+    const found = new Map();
+    const [a, b, c, centre, normal, edge] = [0, 1, 2, 3, 4, 5].map(() => new THREE.Vector3());
+    (chosen.length ? meshes() : []).forEach((mesh, number) => {
+      const at = mesh.geometry.attributes.position;
+      const order = mesh.geometry.index;
+      for (let i = 0; i < (order ? order.count : at.count); i += 3) {
+        [a, b, c].forEach((corner, k) => corner.fromBufferAttribute(at, order ? order.getX(i + k) : i + k).applyMatrix4(mesh.matrixWorld));
+        normal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize();
+        centre.copy(a).add(b).add(c).divideScalar(3);
+        const hit = chosen.some((shape) => {
+          if (shape.view === 'side') return normal.z * half > 0.2 && centre.z * half > 0 && inside([centre.x, centre.y], shape.points);
+          const way = shape.view === 'front' ? 1 : -1;
+          return normal.x * way > 0.2 && centre.x * way > 0 && inside([Math.abs(centre.z), centre.y], shape.points)
+            && (NOT_MIRRORED.includes(shape.kind) || centre.z * half >= 0);
+        });
+        if (hit) found.set(`${number}:${i}`, { corners: [a.clone(), b.clone(), c.clone()], normal: normal.clone() });
+      }
+    });
+    return found;
+  }
+
+  // The edges of the chosen element's triangles on the car. Against what it had when it was chosen: green for added
+  // ones, red for removed ones, pink for the rest.
+  function showTriangles() {
+    tally = null;
+    const shape = state.shapes[state.selected];
+    if (!shape || shape.kind === 'door_line') { baseline = null; return; }
+    const now = membership(state.moving);
+    const key = `${half} ${state.selected} ${state.moving.join()}`;
+    if (baseline?.key !== key) baseline = { key, triangles: now };
+    const sets = {
+      kept: [...now].filter(([id]) => baseline.triangles.has(id)),
+      added: [...now].filter(([id]) => !baseline.triangles.has(id)),
+      removed: [...baseline.triangles].filter(([id]) => !now.has(id)),
+    };
+    tally = { count: now.size, added: sets.added.length, removed: sets.removed.length };
+    for (const [name, colour] of [['kept', 0xff2d95], ['removed', 0xd11a1a], ['added', 0x0f9d3a]]) {
+      const points = [];
+      for (const [, { corners: own, normal }] of sets[name]) {
+        const [a, b, c] = own.map((p) => p.clone().addScaledVector(normal, 0.004));
+        points.push(a, b, b, c, c, a);
+      }
+      if (!points.length) continue;
+      const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
+        new THREE.LineBasicMaterial({ color: colour, transparent: true, opacity: name === 'kept' ? 0.65 : 1 }));
+      lines.renderOrder = 2;
+      group.add(lines);
+    }
+  }
+
   return {
-    // { shapes, selected, corner, busy }
+    // { shapes, selected, corner, busy, moving: indices that move and resize together }
     set(next) {
-      state = next;
+      state = { ...next, moving: next.moving || [] };
       draw();
     },
+    // { count, added, removed } of the chosen element's triangles, or null
+    tally: () => tally,
     snap(on) { snapping = on; },
     // the mesh was loaded anew
     refit() {
       corners = null;
+      baseline = null; // other triangles now
       half = camera.position.z >= 0 ? 1 : -1;
       draw();
     },
@@ -303,6 +406,7 @@ export function createParts3d({ scene, camera, dom, controls, body }, handlers) 
       controls.enabled = true;
       clear();
       dotGeometry.dispose();
+      boxGeometry.dispose();
       scene.remove(group);
     },
   };

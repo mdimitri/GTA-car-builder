@@ -65,6 +65,8 @@ progress { width: 120px; }
 .part-legend { flex-wrap: wrap; font-size: .85em; }
 .part-legend[hidden] { display: none; }
 .split.correcting select { max-width: 100%; }
+.split.correcting label:has(> select) { display: flex; min-width: 0; max-width: 100%; }
+.split.correcting label > select { flex: 1; min-width: 0; width: 0; }
 @media (min-width: 900px) { .split.correcting { grid-template-columns: minmax(300px, 380px) 1fr; } }
 .stage .shape.proposed.typical { stroke-dasharray: 2 4; fill-opacity: .12; }
 .stage .shape[fill="none"] { stroke-width: 4; pointer-events: stroke; }

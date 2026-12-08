@@ -51,6 +51,12 @@ parts that come once per side.
 | side_indicator | trim | | yes | amber; kept out of `indicator` so that blinker places do not stretch |
 | tyre, rim | trim | | | wheel nodes only |
 
+**Lamps made of several elements** (a lens, an indicator, a dark insert, drawn as one group in the builder) are not
+marked as a group in the file. Each element comes out with the material and tag of its own kind: `headlight` or
+`taillight` for a lamp seen from the front or rear, `indicator` for an indicator (`side_indicator` for a repeater away
+from both ends), `trim` for a dark insert. Where elements overlap, the one on top takes the triangles. What belongs
+together can be told from `end` and `side`.
+
 A car has only the parts that were outlined. Unknown part names should be treated like `body` or `trim` (draw them
 as their material says); new names may be added without a new version. A new version number means that the meaning
 of something above changed.

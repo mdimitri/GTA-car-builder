@@ -775,6 +775,9 @@ def merge(spec, parts):
             skipped += 1
         else:
             added.append(item)
+    # group numbers of what is added must not run into those already drawn
+    offset = max((s.get("group", 0) for s in kept), default=0)
+    added = [{**s, "group": min(specs.MAX_GROUP, s["group"] + offset)} if s.get("group") else s for s in added]
     return {"schema": specs.SCHEMA, "shapes": kept + added}, len(added), skipped, replaced
 
 

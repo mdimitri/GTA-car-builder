@@ -542,21 +542,26 @@ export async function modelPage(id, { show, onCleanup, current }) {
     });
 
     const summary = h('div', {});
-    const chosen = h('div', { class: 'row tight' });
+    const chosen = h('div', {});
     const list = h('select', {});
     list.addEventListener('change', () => parts.select(Number(list.value)));
     let shown = '';
     let painted = '';
+    const triangles = h('span', { class: 'muted' });
     const coloured = h('input', { type: 'checkbox', checked: true });
     const update = () => {
       const { shapes, selected, corner, busy, problems } = parts.state();
-      on3d.set({ shapes, selected, corner, busy });
-      const now = JSON.stringify([shapes, coloured.checked]);
+      const moving = parts.moving(selected);
+      on3d.set({ shapes, selected, corner, busy, moving });
+      const now = JSON.stringify([shapes, coloured.checked, selected, moving]);
       if (now !== painted) {
         painted = now;
-        viewer.elements(elementsOf({ shapes }, coloured.checked), model.info.views);
+        viewer.elements(elementsOf({ shapes }, coloured.checked, moving), model.info.views);
+        const tally = on3d.tally();
+        triangles.textContent = !tally ? '' : `About ${tally.count} triangles of this build on the side shown`
+          + (tally.added || tally.removed ? ` (${tally.added} added, ${tally.removed} removed since you chose it).` : '.');
       }
-      const text = JSON.stringify([selected, busy, problems, shapes.map((s2) => [s2.kind, s2.view, s2.source, s2.confidence])]);
+      const text = JSON.stringify([selected, busy, problems, moving, shapes.map((s2) => [s2.kind, s2.view, s2.group, s2.source, s2.confidence])]);
       if (text === shown) return; // not on every move of a point: that would eat clicks
       shown = text;
       const open = shapes.map((s2, i) => i).filter((i) => shapes[i].source);
@@ -571,9 +576,10 @@ export async function modelPage(id, { show, onCleanup, current }) {
         ...shapes.map((s2, i) => h('option', { value: i }, `${i + 1}. ${parts.describe(i)}`)));
       list.value = selected;
       chosen.replaceChildren(...(shapes[selected] ? [
-        h('b', {}, parts.describe(selected)),
-        shapes[selected].source ? h('button', { class: 'small', onclick: () => parts.accept([selected]) }, 'Looks right') : null,
-        h('button', { class: 'small', onclick: () => parts.remove() }, 'Remove')].filter(Boolean) : []));
+        h('div', { class: 'row tight' }, h('b', {}, parts.describe(selected)),
+          shapes[selected].source ? h('button', { class: 'small', onclick: () => parts.accept([selected]) }, 'Looks right') : null,
+          h('button', { class: 'small', onclick: () => parts.remove() }, 'Remove'), triangles),
+        parts.groupBar()].filter(Boolean) : []));
     };
 
     coloured.addEventListener('change', () => update());
@@ -594,7 +600,11 @@ export async function modelPage(id, { show, onCleanup, current }) {
     }));
     panel.replaceChildren(
       h('div', { class: 'row actions' },
-        h('button', { class: 'primary', onclick: action(parts.findParts) }, 'Find parts automatically'),
+        model.segmentation_missing
+          ? h('button', { class: 'primary', onclick: action(() => parts.findParts(false)) }, 'Find parts automatically')
+          : h('button', { class: 'primary', onclick: action(() => parts.findParts(true)) }, 'Segment this car and find parts'),
+        model.segmentation_missing ? help(`Segmentation of the low-poly triangles is not installed (${model.segmentation_missing}); run setup.ps1 -Parts.`)
+          : h('button', { onclick: action(() => parts.findParts(false)) }, 'Find without segmenting'),
         h('button', { onclick: parts.undo }, 'Undo'), h('button', { onclick: parts.redo }, 'Redo')),
       summary,
       h('div', { class: 'row' }, h('label', {}, 'Part', list), h('label', {}, snap, 'snap to the corners of the mesh'),
@@ -602,9 +612,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
       chosen,
       h('ul', { class: 'muted' },
         h('li', {}, 'Click a part on the car (or choose it above), then drag a white point; drag inside it to move all of it.'),
+        h('li', {}, 'Drag a pink square to make it larger or smaller: the triangles inside the outline belong to it.'),
+        h('li', {}, 'Its triangles are edged in pink; as you change it, newly taken ones turn green and given-up ones red.'),
+        h('li', {}, 'A lamp made of several pieces: "Add element to this part" or "Join with another"; they then move together.'),
         h('li', {}, 'Double-click near an edge to add a point; Delete removes the point or the part; hold Alt to place freely.'),
         h('li', {}, 'Drag anywhere else to turn the car. Changes are saved by themselves; rebuild to cut them into the model.'),
-        h('li', {}, 'Parts are looked for on the detailed mesh and the photo, which show more than the low-poly one.')),
+        h('li', {}, 'What should be where comes from the detailed mesh and the photo; segmentation then fits it to the low-poly triangles.')),
       h('div', { class: 'row actions' }, rebuild,
         h('button', { onclick: action(async () => { await parts.flush(); correcting = false; buildTab(build); }) }, 'Done')));
     if (stopWatching) stopWatching();
