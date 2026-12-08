@@ -40,7 +40,7 @@ PARAMS = (
        "Faces meeting at a sharper angle than this are shaded with a hard edge.", group="Shading and outlines"),
     _p("cut_tolerance_mm", "Outline cut reach", "mm", 0, 30, 0.5, 4,
        "How far past the ends of an outline segment the mesh is still cut along it.", group="Shading and outlines"),
-    _p("smooth_strength", "Denoise strength", "0 = off", 0, 1, 0.05, 0,
+    _p("smooth_strength", "Denoise strength", "0 = off", 0, 1, 0.05, 0.1,
        "Edge-keeping smoothing (bilateral normal filter) before simplification. Outlines and openings stay put.",
        group="Smoothing"),
     _p("smooth_iterations", "Denoise iterations", "passes", 1, 20, 1, 5,

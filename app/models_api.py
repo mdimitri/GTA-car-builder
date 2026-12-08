@@ -15,7 +15,8 @@ from fastapi.responses import FileResponse
 
 from . import APP_ID, VERSION, config, exporter, logs
 from .jobs import git_state
-from .lowpoly import align as shapes3d, detect as part_finder, params as build_params, spec as specs
+from .lowpoly import align as shapes3d, detect as part_finder, error, params as build_params, spec as specs
+from .lowpoly.glb import read_glb
 from .lowpoly.run import TaskError, run_task
 from .variation import vary_build
 
@@ -327,6 +328,32 @@ def register(app, db, store, data, state, need, scorer):
         return {"half": half_sha(model_id), "outdated": stale,
                 "vertices": np.round(v, 5).reshape(-1).tolist(), "faces": f.reshape(-1).tolist(),
                 "weights": [0] * len(v) if weights is None else np.round(weights, 3).tolist()}
+
+    @app.get("/api/models/{model_id}/errormap")
+    @exclusive
+    def error_map(model_id: int):
+        """How far the newest build is from the prepared mesh, per vertex of the brush's mesh."""
+        model = need("model", model_id)
+        rows = db.query("SELECT * FROM build WHERE model_id=? ORDER BY id DESC LIMIT 1", (model_id,))
+        if not rows:
+            raise HTTPException(404, "build the model once first; the map shows where that build is off")
+        path = store.path(rows[0]["output_sha256"], "glb")
+        if not path.exists():
+            raise HTTPException(404, "the newest build's file is missing; build again")
+        with np.load(folder_of(model_id) / "half.npz") as half:
+            v = half["v"]
+        started = time.time()
+        body = read_glb(path).get("body")
+        if not body:
+            raise HTTPException(422, "the newest build has no body; build again")
+        corners = np.concatenate([p["positions"][p["indices"]].reshape(-1, 3) for p in body["primitives"]]).astype(np.float64)
+        faces = np.arange(len(corners)).reshape(-1, 3)
+        mm = error.at_vertices(v, corners, faces, model["wheels"])
+        used = mm[mm >= 0]
+        scale = error.nice_scale(float(np.percentile(used, 98))) if len(used) else 5
+        logs.event(f"model-{model_id}", "error map of build %s: %s vertices, mean %.1f mm, scale %s mm, %.1f s",
+                   rows[0]["id"], len(used), used.mean() if len(used) else 0, scale, time.time() - started)
+        return {"build": rows[0]["id"], "half": half_sha(model_id), "mm": np.round(mm, 1).tolist(), "scale_mm": scale}
 
     @app.put("/api/models/{model_id}/weights")
     @exclusive

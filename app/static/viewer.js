@@ -276,13 +276,29 @@ export function createViewer(container) {
   const MORE = srgb(0.86, 0.24, 0.08);
   const LESS = srgb(0.1, 0.38, 0.85);
 
+  // the colour stops of the error heat map, as in app/lowpoly/error.py; painted areas are tinted purple or white
+  const HEAT_STOPS = [[44, 82, 190], [30, 170, 200], [80, 190, 80], [240, 210, 50], [210, 40, 40]]
+    .map(([r, g, b]) => srgb(r / 255, g / 255, b / 255));
+  const HEAT_MORE = srgb(0.55, 0.1, 0.75);
+  const HEAT_LESS = srgb(0.96, 0.96, 0.96);
+  const HEAT_NONE = srgb(0.45, 0.46, 0.48);
+
   function recolour(indices) {
-    const { weights, count, geometry } = painting;
+    const { weights, count, geometry, heat } = painting;
     const colours = geometry.attributes.color;
     const colour = new THREE.Color();
     for (const i of indices) {
       const w = weights[i];
-      colour.copy(NEUTRAL).lerp(w > 0 ? MORE : LESS, Math.min(1, Math.abs(w)));
+      if (heat) {
+        const mm = heat.mm[i];
+        if (mm < 0) colour.copy(HEAT_NONE);
+        else {
+          const t = Math.min(1, mm / heat.scale_mm) * (HEAT_STOPS.length - 1);
+          const low = Math.min(HEAT_STOPS.length - 2, Math.floor(t));
+          colour.copy(HEAT_STOPS[low]).lerp(HEAT_STOPS[low + 1], t - low);
+        }
+        if (w) colour.lerp(w > 0 ? HEAT_MORE : HEAT_LESS, 0.2 + 0.35 * Math.min(1, Math.abs(w))); // the error shows through
+      } else colour.copy(NEUTRAL).lerp(w > 0 ? MORE : LESS, Math.min(1, Math.abs(w)));
       colours.setXYZ(i, colour.r, colour.g, colour.b);
       colours.setXYZ(i + count, colour.r, colour.g, colour.b); // the mirrored half shows the same
     }
@@ -471,6 +487,19 @@ export function createViewer(container) {
       controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
       frame(model, key, true);
       return {
+        // { mm: per vertex (-1 = cut away), scale_mm } colours the mesh by the error; null shows the painting alone
+        heat(data2) {
+          if (!painting) return;
+          painting.heat = data2;
+          recolour(painting.weights.keys());
+        },
+        weights: () => (painting ? Array.from(painting.weights) : []),
+        set(weights) {
+          if (!painting) return;
+          painting.weights = Array.from(weights);
+          recolour(painting.weights.keys());
+          painting.changed(painting.weights);
+        },
         clear() {
           if (!painting) return;
           painting.weights.fill(0);

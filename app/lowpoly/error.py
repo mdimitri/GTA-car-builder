@@ -113,6 +113,22 @@ def colours(distance, scale_mm):
     return stops[low] + (stops[low + 1] - stops[low]) * (t - low)[:, None]
 
 
+def at_vertices(vertices, low_v, low_f, wheels, seed=7):
+    """Distance in mm from each vertex of the prepared half mesh to a built body; -1 where the build cuts it away."""
+    from .align import axles, complete
+
+    distance = Surface(low_v, low_f, np.random.default_rng(seed)).distance(vertices) * 1000
+    w = complete(wheels)
+    inner = w["z"] - w["width"] / 2 - w["cut_depth"]
+    for x, y, radius in axles(w):
+        reach = radius * w["cut_scale"] + 0.02
+        dy = vertices[:, 1] - y
+        if w["cut_below"]:
+            dy = np.maximum(dy, 0)
+        distance[(np.hypot(vertices[:, 0] - x, dy) < reach) & (vertices[:, 2] > inner - 0.02)] = -1
+    return distance
+
+
 def compare(ref_v, ref_f, low_v, low_f, seed=7, samples=60000):
     """(report, corners of the subdivided low mesh (n, 3, 3), distance at each of those corners (n, 3)).
 

@@ -276,11 +276,69 @@ export async function modelPage(id, { show, onCleanup, current }) {
     drawModes();
     let handle = null;
     const wipe = h('button', { onclick: () => { if (handle && confirm('Remove all painted detail of this model?')) handle.clear(); } }, 'Clear all');
+    // ---- the error of the newest build, as a guide for the brush
+    let errors = null;
+    let beforeSuggestion = null;
+    const showError = h('input', { type: 'checkbox' });
+    const errorNote = h('div', { class: 'muted' });
+    const errorLegend = h('div', {});
+    const loadErrors = async () => {
+      errors = errors || await api(`models/${id}/errormap`);
+      return errors;
+    };
+    const drawError = () => {
+      if (!handle) return;
+      handle.heat(showError.checked ? errors : null);
+      errorLegend.replaceChildren(...(showError.checked && errors ? [
+        h('div', { class: 'legend-bar', style: `background:${HEAT}` }),
+        h('div', { class: 'legend-ticks' }, [0, 0.25, 0.5, 0.75, 1].map((t) => h('span', {}, `${+(t * errors.scale_mm).toFixed(1)}${t === 1 ? '+ mm' : ' mm'}`))),
+        h('div', { class: 'muted' }, `How far build ${errors.build} is from the detailed mesh. Grey is cut away for the wheels. Purple: painted "more detail"; white: "less".`),
+      ] : []));
+    };
+    showError.addEventListener('change', action(async () => {
+      try {
+        if (showError.checked) await loadErrors();
+      } catch (error) {
+        showError.checked = false;
+        throw error;
+      }
+      drawError();
+    }));
+    const undoSuggestion = h('button', { onclick: () => { handle.set(beforeSuggestion); undoSuggestion.hidden = true; } }, 'Undo the suggestion');
+    undoSuggestion.hidden = true;
+    const suggest = h('button', { onclick: action(async () => {
+      if (!handle) return;
+      const data = await loadErrors();
+      showError.checked = true;
+      // "more" from the worst third upwards, full from the worst 3 %; areas painted "less" are left alone
+      const sorted = data.mm.filter((mm) => mm >= 0).sort((a, b) => a - b);
+      const at = (share) => sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
+      const low = at(0.7);
+      const high = Math.max(at(0.97), low + 1);
+      beforeSuggestion = handle.weights();
+      let count = 0;
+      const next = beforeSuggestion.map((w, i) => {
+        const wanted = Math.max(0, Math.min(1, (data.mm[i] - low) / (high - low)));
+        if (w < 0 || wanted <= w || wanted < 0.05) return w;
+        count += 1;
+        return wanted;
+      });
+      handle.set(next);
+      drawError();
+      undoSuggestion.hidden = false;
+      errorNote.textContent = `Painted "more detail" on ${count} vertices that are more than ${low.toFixed(1)} mm off. Build again to see the effect.`;
+    }) }, 'Paint where the error is high');
+
     body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Where the triangles should go'),
       h('p', { class: 'muted' }, 'Paint on the 3D view below: left button paints, right button turns, wheel zooms. Both sides are painted together. '
         + 'The next build spends more triangles on red areas and fewer on blue ones; "Detail brush effect" in the build settings sets how much.'),
       h('div', { class: 'row' }, modes, wipe, status),
       h('div', { class: 'row' }, h('label', {}, 'Radius', brush.radius.root), h('label', {}, 'Strength', brush.strength.root)),
+      model.builds.length
+        ? h('div', { class: 'row' }, h('label', {}, showError, 'show the error heat map of the newest build'), suggest, undoSuggestion,
+          help('The heat map shows where the low-poly model strays from the detailed mesh. Paint those places yourself, or let the button do it and correct the result.'))
+        : h('div', { class: 'muted' }, 'Build the model once to get an error heat map that shows where detail is missing.'),
+      errorLegend, errorNote,
       model.painting_outdated ? h('div', { class: 'warn' }, 'Earlier painting belongs to another size or orientation and is not used.') : null),
       nextButton('build', 'Next: build the model →'));
     viewerTitle.textContent = 'Detail brush on the prepared mesh';

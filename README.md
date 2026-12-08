@@ -47,10 +47,12 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      lamps, indicators, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
    - **Detail brush**: paint "more detail" or "less detail" on the mesh; both sides are painted together and the next
-     build moves triangles accordingly.
+     build moves triangles accordingly. After a first build, **show the error heat map** colours the brush mesh by how far that build
+     strays from the detailed one, and **Paint where the error is high** paints "more detail" on the worst places, to be
+     corrected by hand.
    - **Build and export**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
      pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, limits on the longest triangle edge and sharpest corner (off at 0), shading,
-     denoising and panel flattening (both off at 0, the default) each also takes an exact number, and all are saved per model. **Build variation** builds
+     denoising (10 % by default) and panel flattening (off by default) each also takes an exact number, and all are saved per model. **Build variation** builds
      again with slightly changed settings; every build is kept and compared in a table. An error heat map shows the
      distance to the prepared mesh in mm. **Take colours from the photo** suggests paint, roof and trim colour. **Export** writes `<name>/<name>.glb`, a preview, a
      provenance file, `index.json` and `CREDITS.md` into the export folder (default `data/exports`). The app refuses

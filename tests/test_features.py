@@ -40,7 +40,7 @@ class SettingsTests(unittest.TestCase):
         values = params.defaults(config.DEFAULTS["profile"])
         self.assertEqual(set(values), set(params.BY_NAME))
         self.assertEqual(params.check(values), values)
-        self.assertEqual((values["smooth_strength"], values["panel_strength"]), (0, 0))  # off unless asked for
+        self.assertEqual((values["smooth_strength"], values["panel_strength"]), (0.1, 0))  # a light denoise by default
         self.assertEqual(params.check({"target": "1200.4"}), {"target": 1200})
         for bad in ({"nope": 1}, {"target": 5}, {"crease_deg": float("nan")}, {"min_quality": "x"}):
             with self.assertRaises(ValueError):
@@ -61,7 +61,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(variation.vary_build(values, 0.2, seed=5)[0], first)
         self.assertTrue(record["changed"])
         self.assertEqual(params.check(first), first)
-        for name in ("target", "limit", "wheel_segments", "smooth_strength", "panel_strength"):
+        for name in ("target", "limit", "wheel_segments", "panel_strength"):
             self.assertEqual(first[name], values[name], name)
 
 
@@ -421,6 +421,9 @@ class FeatureApiTests(AppCase):
             self.assertTrue(self.client.get(f"{url}/edges/{view}").json(), view)
 
         plain = self.send("POST", url + "/build", {})
+        mapped = self.send("GET", url + "/errormap")
+        self.assertEqual((len(mapped["mm"]), mapped["half"]), (count, paint["half"]))
+        self.assertTrue(any(mm < 0 for mm in mapped["mm"]) and any(mm >= 0 for mm in mapped["mm"]))
         self.assertGreater(plain["report"]["painted_vertices"], 0)
         self.assertIn("mean_mm", plain["report"]["error"])
         other = self.send("POST", url + "/build", {"variation": {"amount": 0.2, "seed": 3}})
