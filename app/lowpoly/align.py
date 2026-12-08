@@ -31,8 +31,11 @@ def scale_to(v, length, width, height, fit="box"):
     return (v - centre) * factor
 
 
-def mirror_fit(v, samples=5000):
-    """Small yaw and sideways shift (radians, metres) that make the mesh match its mirror image best."""
+def mirror_fit(v, samples=5000, with_error=False):
+    """Small yaw and sideways shift (radians, metres) that make the mesh match its mirror image best.
+
+    with_error adds the remaining mean distance (metres) between the mesh and its mirror image.
+    """
     rng = np.random.default_rng(3)
     p = v[rng.choice(len(v), min(samples, len(v)), replace=False)]
     p = p[p[:, 1] > 0.2 * v[:, 1].max()]
@@ -52,7 +55,7 @@ def mirror_fit(v, samples=5000):
         for yaw in np.arange(yaw0 - span, yaw0 + span + 1e-9, step):
             for dz in np.arange(dz0 - 5 * shift, dz0 + 5 * shift + 1e-9, shift):
                 best = min(best, (error(yaw, dz), float(yaw), float(dz)))
-    return best[1], best[2]
+    return (best[1], best[2], best[0]) if with_error else (best[1], best[2])
 
 
 def turn(v, yaw, dz):

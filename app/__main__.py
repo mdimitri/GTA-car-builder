@@ -91,7 +91,9 @@ def main():
     print(f"Vehicle Builder: {url}  (close this window or press Ctrl+C to stop)", flush=True)
     logs.log.info("serving %s", url)
     try:
-        uvicorn.run(app, host="127.0.0.1", port=settings["port"], log_level="warning", log_config=None)
+        # the status bar keeps a stream open, so do not wait for open connections for ever
+        uvicorn.run(app, host="127.0.0.1", port=settings["port"], log_level="warning", log_config=None,
+                    timeout_graceful_shutdown=3)
     finally:
         logs.log.info("server stopped")
     lock.close()

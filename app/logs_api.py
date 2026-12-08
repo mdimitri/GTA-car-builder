@@ -15,7 +15,7 @@ log = logging.getLogger("vb.http")
 client_log = logging.getLogger("vb.browser")
 CLIENT_PER_MINUTE = 120
 TAIL_BYTES = 2 * 1024 * 1024
-NAME = re.compile(r"(app\.log(\.\d+)?|crash\.log|jobs/(job|model)-\d+\.log)")
+NAME = re.compile(r"(app\.log(\.\d+)?|crash\.log|worker\.log(\.1)?|jobs/(job|model)-\d+\.log)")
 
 
 def files():

@@ -9,15 +9,19 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 from fastapi import Body, HTTPException
 from fastapi.responses import FileResponse
 
 from . import APP_ID, VERSION, config, exporter, logs
 from .jobs import git_state
-from .lowpoly import spec as specs
+from .lowpoly import params as build_params, spec as specs
 from .lowpoly.run import TaskError, run_task
+from .variation import vary_build
 
-PREPARED_FILES = ("half.npz", "view.glb", "side.png", "front.png", "rear.png")
+PREPARED_FILES = ("half.npz", "view.glb", "side.png", "front.png", "rear.png",
+                  "side_edges.json", "front_edges.json", "rear_edges.json")
+COLOUR_NAMES = ("paint", "roof", "trim")
 log = logging.getLogger("vb.models")
 DIMENSIONS = ("length", "width", "height", "wheel_radius", "wheel_width")
 WHEEL_FIELDS = ("front_x", "rear_x", "radius", "width", "z")
@@ -72,7 +76,20 @@ def colour(value):
     return [int(text[i:i + 2], 16) for i in (1, 3, 5)]
 
 
-def register(app, db, store, data, state, need):
+def check_colours(body, current):
+    """Merge chosen swatches over the saved ones. null clears a colour."""
+    out = dict(current)
+    for name in COLOUR_NAMES:
+        if name in body:
+            if body[name] in (None, ""):
+                out.pop(name, None)
+            else:
+                colour(body[name])
+                out[name] = str(body[name]).lower()
+    return out
+
+
+def register(app, db, store, data, state, need, scorer):
     root = data / "models"
     root.mkdir(parents=True, exist_ok=True)
     lock = threading.RLock()  # one mesh change at a time: tasks use every core and share scratch folders
@@ -87,10 +104,14 @@ def register(app, db, store, data, state, need):
     def folder_of(model_id):
         return root / str(model_id)
 
+    titles = {"prepare": "Preparing the mesh", "build": "Low-poly build", "edges": "Finding creases",
+              "colours": "Photo colours"}
+
     def task(folder, request, model_id):
         with lock:
             try:
-                return run_task(folder, request, name=f"model-{model_id}")
+                return run_task(folder, request, name=f"model-{model_id}",
+                                title=f"{titles.get(request['task'], request['task'])}, model {model_id}")
             except TaskError as exc:
                 logs.event(f"model-{model_id}", "%s failed: %s", request["task"], exc, level=logging.ERROR)
                 raise HTTPException(422, str(exc))
@@ -118,6 +139,27 @@ def register(app, db, store, data, state, need):
         row.pop("manifest", None)
         return row
 
+    def saved_settings(model):
+        saved = model.get("settings") or {}
+        return {"build": saved.get("build") or {}, "colours": saved.get("colours") or {}}
+
+    def build_values(model):
+        """The build settings of a model: the profile's defaults with what was saved on top."""
+        return {**build_params.defaults(state["settings"]["profile"]), **saved_settings(model)["build"]}
+
+    def half_sha(model_id):
+        return hashlib.sha256((folder_of(model_id) / "half.npz").read_bytes()).hexdigest()
+
+    def painted(model_id):
+        """(weights or None, True if there are weights for an older prepared mesh)."""
+        path = folder_of(model_id) / "weights.npz"
+        if not path.exists():
+            return None, False
+        with np.load(path) as stored_weights:
+            if str(stored_weights["half"]) != half_sha(model_id):
+                return None, True
+            return stored_weights["w"], False
+
     def model_view(model_id):
         model = need("model", model_id)
         spec = latest_spec(model_id)
@@ -129,6 +171,15 @@ def register(app, db, store, data, state, need):
                                           (model_id,))
         model["builds"] = [build_row(r) for r in
                            db.query("SELECT * FROM build WHERE model_id=? ORDER BY id DESC LIMIT 50", (model_id,))]
+        model["build_params"] = build_params.PARAMS
+        model["build_defaults"] = build_params.defaults(state["settings"]["profile"])
+        model["build_values"] = build_values(model)
+        model["colours"] = saved_settings(model)["colours"]
+        weights, stale = painted(model_id)
+        model["painted_vertices"] = 0 if weights is None else int(np.count_nonzero(weights))
+        model["painting_outdated"] = stale
+        job = db.get("job", model["job_id"])
+        model["score"] = job["score"]
         return model
 
     @app.post("/api/models")
@@ -208,40 +259,172 @@ def register(app, db, store, data, state, need):
             raise HTTPException(404, "no such spec")
         return row["data"]
 
+    # ---- build settings, colours, painted detail -----------------------------------------------
+
+    @app.put("/api/models/{model_id}/settings")
+    def set_settings(model_id: int, body: dict = Body(...)):
+        """Save sliders ("build") and swatches ("colours"). "reset_build": true goes back to the defaults."""
+        model = need("model", model_id)
+        saved = saved_settings(model)
+        if body.get("reset_build"):
+            saved["build"] = {}
+        try:
+            saved["build"].update(build_params.check(body.get("build") or {}))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        saved["colours"] = check_colours(body.get("colours") or {}, saved["colours"])
+        db.update("model", model_id, settings=saved)
+        logs.event(f"model-{model_id}", "settings saved: %s", saved)
+        return model_view(model_id)
+
+    @app.get("/api/models/{model_id}/paintmesh")
+    def paint_mesh(model_id: int):
+        """The prepared half mesh and its painted detail weights, for the brush."""
+        need("model", model_id)
+        with np.load(folder_of(model_id) / "half.npz") as half:
+            v, f = half["v"], half["f"]
+        weights, stale = painted(model_id)
+        return {"half": half_sha(model_id), "outdated": stale,
+                "vertices": np.round(v, 5).reshape(-1).tolist(), "faces": f.reshape(-1).tolist(),
+                "weights": [0] * len(v) if weights is None else np.round(weights, 3).tolist()}
+
+    @app.put("/api/models/{model_id}/weights")
+    @exclusive
+    def set_weights(model_id: int, body: dict = Body(...)):
+        need("model", model_id)
+        with np.load(folder_of(model_id) / "half.npz") as half:
+            count = len(half["v"])
+        if body.get("half") != half_sha(model_id):
+            raise HTTPException(409, "the mesh was prepared again; reload before painting")
+        try:
+            weights = np.asarray(body.get("weights"), np.float64)
+            assert weights.shape == (count,) and np.isfinite(weights).all()
+        except (TypeError, ValueError, AssertionError):
+            raise HTTPException(422, f"weights: need {count} numbers")
+        weights = np.clip(weights, -1, 1).astype(np.float32)
+        path = folder_of(model_id) / "weights.npz"
+        old = path.with_name("weights.previous.npz")
+        if path.exists() and painted(model_id)[1]:
+            path.replace(old)  # painted on an earlier prepared mesh: keep it aside
+        np.savez_compressed(path, w=weights, half=half_sha(model_id))
+        more, less = int((weights > 0).sum()), int((weights < 0).sum())
+        logs.event(f"model-{model_id}", "detail painting saved: %s vertices more detail, %s less, of %s",
+                   more, less, count)
+        return {"more": more, "less": less}
+
+    @app.get("/api/models/{model_id}/edges/{view}")
+    def view_edges(model_id: int, view: str):
+        """Crease points of a drawing view, for snapping."""
+        model = need("model", model_id)
+        if view not in specs.VIEWS:
+            raise HTTPException(404, "no such view")
+        path = folder_of(model_id) / f"{view}_edges.json"
+        if not path.exists():  # prepared before crease maps existed
+            with lock:
+                if not path.exists():
+                    scratch = folder_of(model_id) / "edges"
+                    task(scratch, {"task": "edges", "half": str(folder_of(model_id) / "half.npz"),
+                                   "views": model["info"]["views"]}, model_id)
+                    for name in specs.VIEWS:
+                        (scratch / f"{name}_edges.json").replace(folder_of(model_id) / f"{name}_edges.json")
+                    shutil.rmtree(scratch, ignore_errors=True)
+        return FileResponse(path, media_type="application/json")
+
+    @app.post("/api/models/{model_id}/colours/detect")
+    def detect_colours(model_id: int):
+        """Paint, roof and trim colour from the photo. They are only suggestions until saved."""
+        model = need("model", model_id)
+        job = db.get("job", model["job_id"])
+        if not job["camera"]:
+            try:
+                job = scorer.score(job["id"])
+            except (ValueError, TaskError) as exc:
+                raise HTTPException(422, f"camera fit failed: {exc}")
+        cutout = db.get("cutout", job["cutout_id"])
+        scratch = folder_of(model_id) / "colours"
+        with lock:
+            shutil.rmtree(scratch, ignore_errors=True)
+            found = task(scratch, {"task": "colours", "mesh": str(store.path(job["output_sha256"], "glb")),
+                                   "cutout": str(store.path(cutout["sha256"], "png")), "camera": job["camera"],
+                                   "align": model["align"], "wheels": model["wheels"],
+                                   "half": str(folder_of(model_id) / "half.npz"),
+                                   "spec": latest_spec(model_id)["data"]}, model_id)
+            shutil.rmtree(scratch, ignore_errors=True)
+        logs.event(f"model-{model_id}", "colours from the photo: %s", found)
+        return {**found, "iou": job["camera"]["iou"]}
+
+    # ---- build and export ----------------------------------------------------------------------
+
     @app.post("/api/models/{model_id}/build")
     @exclusive
     def build(model_id: int, body: dict = Body(default={})):
         model = need("model", model_id)
         profile = state["settings"]["profile"]
-        paint = body.get("paint") or profile["paint"]
-        options = {"target": profile["target_triangles"], "limit": profile["triangle_limit"],
-                   "wheel_segments": profile["wheel_segments"], "paint": colour(paint)}
-        if "target" in body:
-            options["target"] = int(number(body["target"], "target", 800, options["limit"]))
+        saved = saved_settings(model)
+        try:
+            given = build_params.check({**(body.get("settings") or {}),
+                                        **({"target": body["target"]} if "target" in body else {})})
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        saved["build"].update(given)
+        saved["colours"] = check_colours(body.get("colours") or {}, saved["colours"])
+        if body.get("paint"):
+            saved["colours"] = check_colours({"paint": body["paint"]}, saved["colours"])
+        values = {**build_params.defaults(profile), **saved["build"]}
+        if values["target"] > values["limit"]:
+            raise HTTPException(422, "target: must not be above the triangle limit")
+        variation = None
+        if body.get("variation"):
+            amount = number(body["variation"].get("amount", state["settings"]["vary_build"]), "amount", 0, 0.5)
+            values, variation = vary_build(values, amount, body["variation"].get("seed"))
+        if given or body.get("colours") or body.get("paint"):
+            db.update("model", model_id, settings=saved)  # the sliders, not a variation's changed values
+        chosen = saved["colours"]
+        options = {**values, "paint": colour(chosen.get("paint") or profile["paint"]),
+                   "roof": colour(chosen["roof"]) if chosen.get("roof") else None,
+                   "trim_colour": colour(chosen["trim"]) if chosen.get("trim") else None}
+        if variation:
+            options["variation"] = variation
+            logs.event(f"model-{model_id}", "build variation: %s", variation)
         spec = latest_spec(model_id)
         half = folder_of(model_id) / "half.npz"
+        weights, stale = painted(model_id)
+        if stale:
+            logs.event(f"model-{model_id}", "painted detail belongs to an earlier prepared mesh and is not used",
+                       level=logging.WARNING)
         scratch = folder_of(model_id) / "build"
         shutil.rmtree(scratch, ignore_errors=True)
         started = time.time()
         report = task(scratch, {"task": "build", "half": str(half), "wheels": model["wheels"],
-                                "spec": spec["data"], "options": options}, model_id)
+                                "spec": spec["data"], "options": options,
+                                "weights": str(folder_of(model_id) / "weights.npz")
+                                if weights is not None else None}, model_id)
+        if stale:
+            report["warnings"].append("The painted detail belongs to an earlier size or orientation and was not "
+                                      "used; paint again.")
         glb_sha = store.put_file(scratch / "model.glb", "glb")
         preview_sha = store.put_file(scratch / "preview.jpg", "jpg")
+        heat_sha = store.put_file(scratch / "heat.glb", "glb")
         job = db.get("job", model["job_id"])
         manifest = {
             "stage": "low-poly",
             "app": {"name": APP_ID, "version": VERSION, "code": git_state()},
             "shape_job": {"id": job["id"], "mesh_sha256": job["output_sha256"], "manifest": job["manifest"]},
             "prepared_half_sha256": hashlib.sha256(half.read_bytes()).hexdigest(),
+            "painted_weights_sha256": hashlib.sha256(weights.tobytes()).hexdigest() if weights is not None else None,
             "align": model["align"], "wheels": model["wheels"], "spec_id": spec["id"], "spec": spec["data"],
-            "options": options, "report": report, "outputs": {"model.glb": glb_sha, "preview.jpg": preview_sha},
+            "options": options, "variation": variation, "report": report,
+            "outputs": {"model.glb": glb_sha, "preview.jpg": preview_sha, "heat.glb": heat_sha},
             "started": started, "duration_seconds": round(time.time() - started, 1),
         }
         build_id = db.insert("build", model_id=model_id, spec_id=spec["id"], options=options, report=report,
-                             output_sha256=glb_sha, preview_sha256=preview_sha, manifest=manifest)
+                             output_sha256=glb_sha, preview_sha256=preview_sha, heat_sha256=heat_sha,
+                             manifest=manifest)
         shutil.rmtree(scratch, ignore_errors=True)
-        logs.event(f"model-{model_id}", "build %s stored: glb sha %s, preview sha %s, %.1f s", build_id, glb_sha[:16],
-                   preview_sha[:16], time.time() - started)
+        distances = report["error"]
+        logs.event(f"model-{model_id}", "build %s stored: glb sha %s, preview sha %s, %.1f s; error mean %s mm, "
+                   "max %s mm", build_id, glb_sha[:16], preview_sha[:16], time.time() - started,
+                   distances["mean_mm"], distances["max_mm"])
         return build_row(db.get("build", build_id))
 
     def stored(sha, ext, media, name=None):
@@ -257,6 +440,13 @@ def register(app, db, store, data, state, need):
     @app.get("/api/builds/{build_id}/preview.jpg")
     def build_preview(build_id: int):
         return stored(need("build", build_id)["preview_sha256"], "jpg", "image/jpeg")
+
+    @app.get("/api/builds/{build_id}/heat.glb")
+    def build_heat(build_id: int):
+        row = need("build", build_id)
+        if not row["heat_sha256"]:
+            raise HTTPException(404, "this build has no error map")
+        return stored(row["heat_sha256"], "glb", "model/gltf-binary")
 
     @app.get("/api/builds/{build_id}/manifest.json")
     def build_manifest(build_id: int):

@@ -1,5 +1,7 @@
 """The HTTP API and the static front end."""
+import asyncio
 import copy
+import json
 import logging
 import mimetypes
 import random
@@ -13,15 +15,17 @@ from typing import Optional
 
 import numpy as np
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
-from . import APP_ID, VERSION, config, cutout as cutouts, logs, logs_api, models_api, sources
+from . import APP_ID, VERSION, config, cutout as cutouts, logs, logs_api, models_api, scoring, sources
 from .db import Database
+from .events import hub
 from .images import MAX_BYTES, BadImage, png_bytes, read_image
 from .jobs import JobManager, latest_preview
 from .store import Store
+from .variation import vary_shape
 
 # Windows can map .js to text/plain in the registry, which browsers refuse for modules.
 mimetypes.add_type("text/javascript", ".js")
@@ -46,7 +50,12 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
     logs.banner(boot, engine, data)
     db = Database(data / "builder.db")
     store = Store(data / "store")
-    manager = JobManager(db, store, data, lambda: state["settings"], engine=engine)
+    scorer = scoring.Scorer(db, store, data, lambda: state["settings"])
+    # new meshes are ranked by themselves; the test engine's boxes only on request
+    manager = JobManager(db, store, data, lambda: state["settings"], engine=engine,
+                         on_success=scorer.later if engine != "fake" else None)
+    hub.clear()
+    closing = threading.Event()
     remover = remover or cutouts.Remover()
     client_factory = client_factory or (lambda: sources.Client(state["settings"]["contact"]))
     found = OrderedDict()  # search results by key: imports use these, never a URL from the browser
@@ -55,9 +64,11 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
 
     @asynccontextmanager
     async def lifespan(_app):
+        closing.clear()
         if start_worker:
             manager.start()
         yield
+        closing.set()
         manager.stop()
 
     app = FastAPI(title="Vehicle Builder", version=VERSION, lifespan=lifespan)
@@ -101,7 +112,8 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         shown["api_keys"] = {k: KEY_MASK if v else "" for k, v in shown["api_keys"].items()}
         restart = [k for k in ("port", "data_folder") if state["settings"][k] != boot[k]]
         return {"settings": shown, "restart_needed": restart, "data_path": str(data),
-                "rembg_models": config.REMBG_MODELS, "octree_choices": config.OCTREE_CHOICES}
+                "rembg_models": config.REMBG_MODELS, "octree_choices": config.OCTREE_CHOICES,
+                "decoder_choices": config.DECODER_CHOICES}
 
     @app.get("/api/settings")
     def get_settings():
@@ -131,6 +143,30 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         state["settings"] = clean
         return public_settings()
 
+    # ---- what is happening (status bar) ----------------------------------------------------------
+
+    @app.get("/api/events")
+    async def events(once: bool = False):
+        """Server-sent events: running tasks, the model worker and new log lines. once=1 gives one snapshot."""
+        if once:
+            return hub.snapshot()
+
+        async def stream():
+            version, line, quiet = -1, 0, 0.0
+            yield "retry: 2000\n\n"
+            while not closing.is_set():
+                now = hub.snapshot(line)
+                if now["version"] != version:
+                    version, line, quiet = now["version"], now["line"], 0.0
+                    yield f"data: {json.dumps(now)}\n\n"
+                elif quiet >= 10:
+                    quiet = 0.0
+                    yield ": still here\n\n"
+                await asyncio.sleep(0.25)
+                quiet += 0.25
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
     # ---- vehicles -------------------------------------------------------------------------------
 
     def vehicle_for(vehicle_id, name):
@@ -158,7 +194,7 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         item["photos"] = db.query("SELECT * FROM photo WHERE vehicle_id=? AND deleted=0 ORDER BY id", (vehicle_id,))
         for photo in item["photos"]:
             photo["cutouts"] = db.query("SELECT * FROM cutout WHERE photo_id=? ORDER BY id DESC", (photo["id"],))
-        item["jobs"] = job_rows("j.vehicle_id=?", (vehicle_id,))
+        item["jobs"] = scoring.ranked(job_rows("j.vehicle_id=?", (vehicle_id,)))
         return item
 
     @app.patch("/api/vehicles/{vehicle_id}")
@@ -343,6 +379,14 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         started = time.time()
         log.info("cutout of photo %s (sha %s) requested: %s", photo_id, photo["sha256"][:16],
                  {k: v for k, v in body.items() if k != "ops"} | {"ops": len(body.get("ops") or [])})
+        hub.update(f"cutout-{photo_id}", f"Cutout of photo {photo_id}",
+                   "Removing the background" if body.get("base_cutout_id") is None else "Applying the edits")
+        try:
+            return cut(photo_id, photo, body, started)
+        finally:
+            hub.remove(f"cutout-{photo_id}")
+
+    def cut(photo_id, photo, body, started):
         original = Image.open(store.path(photo["work_sha256"], "png"))
         original.load()
         try:
@@ -409,7 +453,7 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
     def add_job(body: dict = Body(...)):
         cutout = need("cutout", body.get("cutout_id"))
         need("photo", cutout["photo_id"])
-        params = {k: body.get(k) for k in ("seed", "steps", "octree")}
+        params = {k: body.get(k) for k in config.SHAPE_PARAMS}
         if body.get("random_seed"):
             params["seed"] = random.randrange(2**31)
         try:
@@ -417,6 +461,26 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         except ValueError as exc:
             raise HTTPException(422, str(exc))
         return {"id": job_id, "created": created}
+
+    @app.post("/api/jobs/{job_id}/vary")
+    def vary_job(job_id: int, body: dict = Body(default={})):
+        """Another try near this job's settings: new seed, steps and guidance moved within a small range."""
+        base = need("job", job_id)
+        need("cutout", base["cutout_id"])
+        settings = state["settings"]
+        try:
+            steps_range = int(body.get("steps_range", settings["vary_steps"]))
+            guidance_range = float(body.get("guidance_range", settings["vary_guidance"]))
+            if not (0 <= steps_range <= 50 and 0 <= guidance_range <= 5):
+                raise ValueError("steps range 0 to 50, guidance range 0 to 5")
+            params, record = vary_shape(base["params"], steps_range, guidance_range)
+            if body.get("decoder"):
+                params["decoder"] = body["decoder"]
+            new_id, created = manager.enqueue(base["cutout_id"], params,
+                                              variation={"of_job": job_id, **record})
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, str(exc))
+        return {"id": new_id, "created": created, "params": params}
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: int):
@@ -478,7 +542,8 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
             raise HTTPException(404, "this job has no manifest")
         return JSONResponse(item["manifest"])
 
-    models_api.register(app, db, store, data, state, need)
+    scoring.register(app, scorer, store, need)
+    models_api.register(app, db, store, data, state, need, scorer)
 
     # ---- front end ------------------------------------------------------------------------------
 

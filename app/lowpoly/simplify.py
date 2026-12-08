@@ -3,6 +3,9 @@
 Boundary edges get a perpendicular constraint plane so openings keep their outline, and so do the seams between
 faces with different labels, so paint edges stay straight. A collapse is rejected if it would flip or squash a
 face, or pinch the surface (link condition). Surviving faces keep their label.
+
+A weight per vertex (from the detail brush) multiplies that vertex's quadric and its share of the length term:
+above 1 makes collapses there dearer, below 1 cheaper, so the triangle budget moves to the heavier areas.
 """
 import heapq
 
@@ -10,11 +13,15 @@ import numpy as np
 
 BOUNDARY_WEIGHT = 40.0
 SEAM_WEIGHT = 12.0
+FLIP_LIMIT = 0.04          # squared cosine of the largest turn a face may make
+SLIVER_WEIGHT = 2e-7
 
 
 class Simplifier:
-    def __init__(self, verts, faces, labels=None, mirror_plane=False):
+    def __init__(self, verts, faces, labels=None, mirror_plane=False, boundary_weight=BOUNDARY_WEIGHT,
+                 seam_weight=SEAM_WEIGHT, flip_limit=FLIP_LIMIT, sliver_weight=SLIVER_WEIGHT, weights=None):
         self.mirror_plane = mirror_plane          # z = 0 is a symmetry plane: nothing crosses or leaves it
+        self.flip_limit, self.sliver_weight = float(flip_limit), float(sliver_weight)
         v = np.asarray(verts, np.float64)
         f = np.asarray(faces, np.int64)
         a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
@@ -40,7 +47,7 @@ class Simplifier:
             length = np.linalg.norm(d, axis=1)
             m /= np.maximum(np.linalg.norm(m, axis=1), 1e-20)[:, None]
             bp = np.column_stack((m, -(m * p0).sum(1)))
-            bq = bp[:, i] * bp[:, j] * (BOUNDARY_WEIGHT * length ** 2)[:, None]
+            bq = bp[:, i] * bp[:, j] * (boundary_weight * length ** 2)[:, None]
             for k in range(2):
                 np.add.at(q, e[b_idx, k], bq)
         self.labels = np.zeros(len(f), np.int64) if labels is None else np.asarray(labels)
@@ -59,9 +66,12 @@ class Simplifier:
             length = np.linalg.norm(d, axis=1)
             m /= np.maximum(np.linalg.norm(m, axis=1), 1e-20)[:, None]
             sp = np.column_stack((m, -(m * p0).sum(1)))
-            sq = sp[:, i] * sp[:, j] * (SEAM_WEIGHT * length ** 2)[:, None]
+            sq = sp[:, i] * sp[:, j] * (seam_weight * length ** 2)[:, None]
             for k in range(2):
                 np.add.at(q, e[side, k], sq)
+        weights = np.ones(len(v)) if weights is None else np.asarray(weights, np.float64)
+        q *= weights[:, None]
+        self.w = weights.tolist()
         self.p = [tuple(x) for x in v.tolist()]
         self.q = q.tolist()
         self.faces = f.tolist()
@@ -112,7 +122,8 @@ class Simplifier:
                 best = (cost(*c), c)
         # a tiny length term makes flat areas collapse evenly instead of into long slivers
         length2 = (pu[0]-pv[0])**2 + (pu[1]-pv[1])**2 + (pu[2]-pv[2])**2
-        heapq.heappush(self.heap, (best[0] + 2e-7 * length2 * length2 ** 0.5, u, v, self.stamp[u], self.stamp[v], best[1]))
+        length_term = self.sliver_weight * length2 * length2 ** 0.5 * (self.w[u] + self.w[v]) / 2
+        heapq.heappush(self.heap, (best[0] + length_term, u, v, self.stamp[u], self.stamp[v], best[1]))
 
     def _flips(self, face, moved, new):
         a, b, c = (self.p[i] for i in face)
@@ -127,11 +138,15 @@ class Simplifier:
         dot = n0[0]*n1[0] + n0[1]*n1[1] + n0[2]*n1[2]
         l0 = n0[0]**2 + n0[1]**2 + n0[2]**2
         l1 = n1[0]**2 + n1[1]**2 + n1[2]**2
-        return dot <= 0 or dot * dot < 0.04 * l0 * l1
+        return dot <= 0 or dot * dot < self.flip_limit * l0 * l1
 
-    def run(self, target):
-        """Collapse until at most `target` faces remain. Can be called again with a lower target."""
+    def run(self, target, progress=None):
+        """Collapse until at most `target` faces remain. Can be called again with a lower target.
+
+        progress(faces now) is called every few hundred collapses.
+        """
         heap, faces, vf, stamp = self.heap, self.faces, self.vf, self.stamp
+        report_at = self.count - 500
         while self.count > target and heap:
             _, u, v, su, sv, new = heapq.heappop(heap)
             if stamp[u] != su or stamp[v] != sv:
@@ -156,6 +171,10 @@ class Simplifier:
                 vf[u].add(f)
             vf[v] = set()
             self.p[u] = new
+            self.w[u] = (self.w[u] + self.w[v]) / 2
+            if progress and self.count <= report_at:
+                report_at = self.count - 500
+                progress(self.count)
             self.q[u] = [s + t for s, t in zip(self.q[u], self.q[v])]
             stamp[u] += 1
             stamp[v] += 1

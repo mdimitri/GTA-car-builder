@@ -5,13 +5,15 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from . import spec as specs
+from . import error, params, smooth, spec as specs
 from .align import SEAM, compact, mirrored, split_edges
+from .progress import say
 from .glb import read_glb, write_glb
 from .render import project, raster, view_raster
 from .simplify import Simplifier
 
-COARSE_FACES = 14000
+COARSE_FACES = params.BY_NAME["coarse_faces"]["default"]
+ROOF_HEIGHT = 0.82         # paint faces above this share of the height, facing up, can be a second colour
 FACING = {"side": (0, 0, 1.0), "front": (1.0, 0, 0), "rear": (-1.0, 0, 0)}
 TRIM_COLOURS = {
     specs.BUMPER: (38, 40, 44), specs.LAMP_FRONT: (236, 232, 196), specs.LAMP_REAR: (172, 26, 26),
@@ -70,7 +72,7 @@ def in_polygon(points, polygon):
     return inside
 
 
-def cut_shapes(v, f, shapes):
+def cut_shapes(v, f, shapes, reach=0.004):
     """Add straight mesh edges along every outline."""
     labels = np.zeros(len(f), np.int64)
     for shape in shapes:
@@ -88,7 +90,7 @@ def cut_shapes(v, f, shapes):
                 def near_segment(points, a=a, along=along, length=length, view=view):
                     pu, pv, depth = project(points, view)
                     t = ((pu - a[0]) * along[0] + (pv - a[1]) * along[1]) / length ** 2
-                    margin = 0.004 / length
+                    margin = reach / length
                     near = (t >= -margin) & (t <= 1 + margin)
                     return near if view == "side" else near & (depth > 0)
 
@@ -213,7 +215,7 @@ def smooth_parts(v, f, groups, crease_deg=40.0):
     return np.array(positions), np.array(normals), out
 
 
-def glb_node(name, v, f, materials, colours, translation=(0, 0, 0)):
+def glb_node(name, v, f, materials, colours, translation=(0, 0, 0), crease_deg=40.0):
     """materials: per face name; colours: per face RGB 0..255 (vertex colour)."""
     primitives = []
     for material in ("paint", "glass", "trim"):
@@ -222,7 +224,7 @@ def glb_node(name, v, f, materials, colours, translation=(0, 0, 0)):
             continue
         faces, face_colours = f[chosen], colours[chosen]
         palette, group = np.unique(face_colours, axis=0, return_inverse=True)
-        positions, normals, indices = smooth_parts(v, faces, group.reshape(-1))
+        positions, normals, indices = smooth_parts(v, faces, group.reshape(-1), crease_deg)
         vertex_colour = np.ones((len(positions), 3))
         vertex_colour[indices.reshape(-1)] = (np.repeat(face_colours, 3, axis=0) / 255) ** 2.2
         primitives.append({"material": material, "positions": positions, "normals": normals,
@@ -232,36 +234,96 @@ def glb_node(name, v, f, materials, colours, translation=(0, 0, 0)):
 
 # ---------------------------------------------------------------- build
 
-def build(half_v, half_f, wheels, spec, options, out_path):
+def mark_roof(v, f, labels):
+    """Paint faces high up and facing upward get their own label (a roof of another colour)."""
+    corners = v[f]
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+    top = v[:, 1].min() + ROOF_HEIGHT * (v[:, 1].max() - v[:, 1].min())
+    labels = labels.copy()
+    labels[(labels == specs.PAINT) & (normal[:, 1] > 0.6) & (corners.mean(1)[:, 1] > top)] = specs.ROOF
+    return labels
+
+
+def vertex_weights(v, source_v, source_weights, factor):
+    """Cost multiplier per vertex from the painted weights (-1 less detail .. +1 more) of the prepared mesh."""
+    _, nearest = cKDTree(source_v).query(v)
+    return float(factor) ** np.clip(np.asarray(source_weights, float)[nearest], -1, 1)
+
+
+def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_path=None):
     """Write the model to out_path and return the check report.
 
-    options: target, limit, wheel_segments, paint [r, g, b]
+    options: target, limit, wheel_segments, paint [r, g, b]; any other setting of params.PARAMS;
+             roof and trim_colour [r, g, b] or None.
+    weights: painted detail weight per vertex of half_v, or None. heat_path: where to write the error heat map.
     """
+    p = {**params.defaults(), **{k: v for k, v in options.items() if k in params.BY_NAME}}
     shapes = spec["shapes"]
-    segments = int(options["wheel_segments"])
+    segments = int(p["wheel_segments"])
     wheel_parts = {side: wheel_mesh(wheels["radius"], wheels["width"], segments, side) for side in (1, -1)}
     wheel_faces = 4 * len(wheel_parts[1][1])
     house_v, house_f = wheelhouse(wheels)
-    budget = options["target"] - wheel_faces - 2 * len(house_f)
+    budget = p["target"] - wheel_faces - 2 * len(house_f)
     if budget < 400:
         raise ValueError("the triangle target leaves too little for the body; raise it or use fewer wheel segments")
 
     def trace(stage):
-        print(f"build: {stage}: {len(f)} faces, {time.perf_counter() - started:.2f} s", flush=True)
+        nonlocal last
+        now = time.perf_counter()
+        print(f"build: {stage}: {len(f)} faces, {now - started:.2f} s (this step {now - last:.2f} s)", flush=True)
+        last = now
 
-    started = time.perf_counter()
+    started = last = time.perf_counter()
     print(f"build: options {options}, wheels {wheels}, {len(shapes)} shapes, body budget {budget}", flush=True)
+    say("Low-poly: removing the generated wheels", 0.02)
     v, f = remove_wheels(half_v, half_f, wheels)
+    reference = (v, f)
     trace("wheels removed")
-    v, f = coarsen(v, f)
+    say(f"Low-poly: first reduction {len(f):,} -> {int(p['coarse_faces']):,} faces", 0.05)
+    v, f = coarsen(v, f, int(p["coarse_faces"]))
     trace("coarsened")
+    say("Low-poly: cutting the outlines into the mesh", 0.12)
     v, f = snap_seam(v, f)
-    v, f = cut_shapes(v, f, shapes)
+    v, f = cut_shapes(v, f, shapes, p["cut_tolerance_mm"] / 1000)
     trace("outlines cut in")
+    say("Low-poly: colouring faces from the outlines", 0.2)
     labels, untouched = paint_faces(v, f, shapes)
-    trace(f"faces labelled, untouched shapes {untouched}")
-    simplifier = Simplifier(v, f, labels, mirror_plane=True)
-    simplifier.run(budget // 2)
+    if options.get("roof"):
+        labels = mark_roof(v, f, labels)
+    trace(f"faces labelled, untouched shapes {untouched}, roof faces {int((labels == specs.ROOF).sum())}")
+
+    panels = []
+    if p["smooth_strength"] > 0:
+        say("Low-poly: denoising panels", 0.25)
+        before = v
+        v = smooth.denoise(v, f, labels, p["smooth_iterations"], p["smooth_angle"], p["smooth_strength"],
+                           progress=lambda i, n: say(f"Low-poly: denoising panels, pass {i + 1}/{n}", 0.25 + 0.1 * i / n))
+        move = np.linalg.norm(v - before, axis=1) * 1000
+        trace(f"denoised (strength {p['smooth_strength']}, {p['smooth_iterations']} passes, edge angle "
+              f"{p['smooth_angle']}): vertices moved mean {move.mean():.2f} mm, max {move.max():.2f} mm")
+    if p["panel_strength"] > 0:
+        say("Low-poly: flattening panels", 0.36)
+        v, panels = smooth.flatten_panels(v, f, labels, p["panel_angle"], p["panel_strength"])
+        for number, panel in enumerate(panels, 1):
+            print(f"build: panel {number}: {panel}", flush=True)
+        trace(f"{len(panels)} panels flattened (strength {p['panel_strength']}, threshold {p['panel_angle']} deg)")
+
+    multiplier, painted = None, 0
+    if weights is not None and np.any(weights):
+        multiplier = vertex_weights(v, half_v, weights, p["detail_factor"])
+        painted = int((multiplier != 1).sum())
+        trace(f"painted detail weights: {painted} vertices, multipliers {multiplier.min():.3f} to {multiplier.max():.3f}")
+
+    before = len(f)
+    goal = budget // 2
+    text = f"Simplifying {2 * before:,} -> {2 * goal:,} triangles"
+    say(text, 0.4)
+    simplifier = Simplifier(v, f, labels, mirror_plane=True, boundary_weight=p["boundary_weight"],
+                            seam_weight=p["seam_weight"], flip_limit=p["min_quality"],
+                            sliver_weight=p["sliver_weight"] * 1e-7, weights=multiplier)
+    simplifier.run(goal, progress=lambda n: say(f"{text}: now {2 * n:,}",
+                                                0.4 + 0.35 * (before - n) / max(1, before - goal)))
     v, f, labels = simplifier.indexed()
     trace("simplified")
     v = np.array(v, float)
@@ -269,6 +331,7 @@ def build(half_v, half_f, wheels, spec, options, out_path):
     f, labels = f[~(v[f][:, :, 2] == 0).all(1)], labels[~(v[f][:, :, 2] == 0).all(1)]
     surface = (v.copy(), f.copy(), labels.copy())  # the painted half, for the checks
 
+    say("Low-poly: adding wheels and mirroring", 0.76)
     half = np.concatenate((v, house_v))
     half_faces = np.concatenate((f, house_f + len(v)))
     half_labels = np.concatenate((labels, np.full(len(house_f), specs.UNDER)))
@@ -277,21 +340,53 @@ def build(half_v, half_f, wheels, spec, options, out_path):
 
     materials = np.where(body_labels == specs.PAINT, "paint", np.where(body_labels == specs.GLASS, "glass", "trim"))
     colours = np.full((len(body_f), 3), 255)
-    for label, colour in TRIM_COLOURS.items():
+    trim_colours = dict(TRIM_COLOURS)
+    if options.get("trim_colour"):
+        trim_colours[specs.TRIM] = trim_colours[specs.BUMPER] = tuple(options["trim_colour"])
+    if options.get("roof"):
+        trim_colours[specs.ROOF] = tuple(options["roof"])
+    for label, colour in trim_colours.items():
         colours[body_labels == label] = colour
-    nodes = [glb_node("body", body_v, body_f, materials, colours)]
+    nodes = [glb_node("body", body_v, body_f, materials, colours, crease_deg=p["crease_deg"])]
     for name, axle, side in (("wheel_fl", "front_x", -1), ("wheel_fr", "front_x", 1),
                              ("wheel_rl", "rear_x", -1), ("wheel_rr", "rear_x", 1)):
         wv, wf, wc = wheel_parts[side]
         nodes.append(glb_node(name, wv, wf, np.full(len(wf), "trim"), wc,
-                              (wheels[axle], wheels["radius"], side * wheels["z"])))
+                              (wheels[axle], wheels["radius"], side * wheels["z"]), crease_deg=p["crease_deg"]))
     write_glb(out_path, nodes, {"paint": options["paint"], "glass": GLASS_COLOUR},
               extras={"axes": "x forward, y up, z right, metres"})
-    report = verify(out_path, body_v, body_f, body_labels, surface, shapes, options)
+    say("Low-poly: running the checks", 0.8)
+    report = verify(out_path, body_v, body_f, body_labels, surface, shapes, p)
     report["shapes_without_surface"] = untouched
     if untouched:
         report["warnings"].append("Shape(s) " + ", ".join(map(str, untouched)) + " did not touch the visible surface.")
+    report["panels"] = len(panels)
+    report["painted_vertices"] = painted
+    trace("checked")
+
+    say("Low-poly: measuring the distance to the prepared mesh", 0.85)
+    distances, corners, values = error.compare(reference[0], reference[1], surface[0], surface[1])
+    report["error"] = distances
+    trace(f"error to the prepared mesh: low to high {distances['low_to_high']}, high to low {distances['high_to_low']}")
+    if heat_path:
+        write_heat(heat_path, corners, values, distances["scale_mm"])
+        trace("heat map written")
     return report
+
+
+def write_heat(path, corners, values, scale_mm):
+    """The mirrored low body, finely divided, coloured by distance. Only for the viewer."""
+    flip = np.array((1.0, 1.0, -1.0))
+    corners = np.concatenate((corners, corners[:, ::-1] * flip))
+    values = np.concatenate((values, values[:, ::-1]))
+    flat = corners.reshape(-1, 3)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normals /= np.maximum(np.linalg.norm(normals, axis=1), 1e-12)[:, None]
+    colours = (error.colours(values.reshape(-1), scale_mm) / 255) ** 2.2
+    write_glb(path, [{"name": "heat", "primitives": [{
+        "material": "trim", "positions": flat, "normals": np.repeat(normals, 3, axis=0), "colours": colours,
+        "indices": np.arange(len(flat)).reshape(-1, 3)}]}],
+        {"paint": (255, 255, 255), "glass": (255, 255, 255)}, extras={"scale_mm": scale_mm})
 
 
 # ---------------------------------------------------------------- checks
@@ -404,12 +499,16 @@ def verify(path, body_v, body_f, body_labels, surface, shapes, options):
 def preview_colours(nodes, paint):
     """Flat face list of a written model for the preview picture: (vertices, faces, RGB per face)."""
     vertices, faces, colours, offset = [], [], [], 0
-    shades = {"paint": paint, "glass": GLASS_COLOUR, "trim": (70, 72, 76)}
     for node in nodes.values():
         for part in node["primitives"]:
             vertices.append(part["positions"] + np.array(node["translation"]))
             faces.append(part["indices"].astype(np.int64) + offset)
-            colours.append(np.tile(shades[part["material"]], (len(part["indices"]), 1)))
+            if part["material"] == "trim":  # its colour is in the vertices
+                rgb = 255 * np.clip(part["colours"], 0, 1) ** (1 / 2.2)
+                colours.append(rgb[part["indices"][:, 0]])
+            else:
+                shade = paint if part["material"] == "paint" else GLASS_COLOUR
+                colours.append(np.tile(shade, (len(part["indices"]), 1)))
             offset += len(part["positions"])
     return np.concatenate(vertices), np.concatenate(faces), np.concatenate(colours)
 

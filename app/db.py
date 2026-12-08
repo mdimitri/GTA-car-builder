@@ -92,7 +92,12 @@ CREATE TABLE IF NOT EXISTS build (
 );
 """
 
-JSON_COLUMNS = {"warnings", "ops", "params", "manifest", "align", "wheels", "info", "data", "options", "report"}
+# columns added after the first release; existing databases get them on start
+ADDED_COLUMNS = (("job", "camera", "TEXT"), ("job", "score", "TEXT"), ("model", "settings", "TEXT"),
+                 ("build", "heat_sha256", "TEXT"))
+
+JSON_COLUMNS = {"warnings", "ops", "params", "manifest", "align", "wheels", "info", "data", "options", "report",
+                "camera", "score", "settings"}
 
 
 class Database:
@@ -102,7 +107,10 @@ class Database:
         with self.connect() as con:
             con.execute("PRAGMA journal_mode=WAL")
             con.executescript(SCHEMA)
-            con.execute("PRAGMA user_version=1")
+            for table, column, kind in ADDED_COLUMNS:
+                if column not in {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            con.execute("PRAGMA user_version=2")
 
     @contextmanager
     def connect(self):

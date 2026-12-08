@@ -1,7 +1,11 @@
-"""One shape job in its own process:  python -m app.worker <job folder>
+"""The shape model worker:  python -m app.worker --serve <engine> <server pid>
 
-Reads request.json, writes model.glb and result.json. Lines starting with "@@" report the stage.
-Exit code 0 = success, 2 = error, 3 = out of GPU memory. Anything else is treated as a crash.
+A long-lived child process. It loads the shape pipeline at once, then runs one job for every line
+{"job_dir": ...} on its standard input: it reads request.json there and writes model.glb and result.json.
+Lines starting with "@@" report the stage of a job; lines starting with "@!" carry a JSON message
+(loading, ready, load_failed, progress, done).
+Exit code 0 = told to stop, 2 = error, 3 = out of GPU memory. Anything else is treated as a crash.
+After a failed job the process ends, so the next one starts from a clean GPU.
 """
 import json
 import os
@@ -26,8 +30,17 @@ def say(stage):
     print(f"@@{stage}", flush=True)
 
 
+def tell(kind, **values):
+    """A message for the server (status bar and job state)."""
+    print("@!" + json.dumps({"type": kind, **values}), flush=True)
+
+
+def report(text, fraction=None):
+    tell("progress", text=text, fraction=fraction)
+
+
 def watch_parent(pid):
-    """Stop if the server that started this job is gone, so the GPU is not held by an orphan."""
+    """Stop if the server that started this worker is gone, so the GPU is not held by an orphan."""
     import psutil
 
     def loop():
@@ -76,8 +89,10 @@ def weight_hash(path):
             return saved["sha256"]
     except (OSError, ValueError, KeyError):
         pass
-    say("hashing the model weights (first run only)")
+    tell("loading", step=0, of=1, text="hashing the model weights (first run only)")
+    start = time.time()
     digest = sha256_file(path)
+    note(f"weights hashed in {time.time() - start:.1f} s")
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps({"key": key, "sha256": digest}))
     return digest
@@ -86,9 +101,10 @@ def weight_hash(path):
 def run_fake(request, out):
     """Stand-in engine for tests: a box, with failures on demand through VB_FAKE_MODE."""
     import trimesh
-    mode = os.environ.get("VB_FAKE_MODE", "")
+    mode = request.get("fake_mode") or ""
     marker = Path(request["job_dir"]) / "fake_attempted"
     say("diffusion")
+    report("Diffusion step 1/2", 0.5)
     if mode == "oom":
         raise MemoryError("CUDA out of memory (simulated)")
     if mode == "error":
@@ -108,7 +124,10 @@ def run_fake(request, out):
         if mode == "preview-hang":
             time.sleep(600)
     mesh.export(out)
-    return mesh, {"seconds": 0.1, "peak_alloc_mb": 0, "peak_reserved_mb": 0}, {"engine": "fake"}
+    stats = {"seconds": 0.1, "peak_alloc_mb": 0, "peak_reserved_mb": 0,
+             "decoder": request["params"].get("decoder", "standard"),
+             "guidance": request["params"].get("guidance", 5.0), "diffusion_seconds": 0.05, "decode_seconds": 0.05}
+    return mesh, stats, {"engine": "fake"}
 
 
 def note(message):
@@ -121,92 +140,155 @@ def note(message):
     print(f"{message}{memory}", flush=True)
 
 
-def run_hunyuan(request, out):
-    from PIL import Image
-
-    say("starting")
-    import torch
-
-    from . import shape
-    if not torch.cuda.is_available():
-        raise SetupError("no CUDA GPU is available to PyTorch")
-    weights = shape.snapshot_path() / "model.fp16.ckpt"
-    if not weights.exists():
-        raise SetupError(f"model weights are missing ({weights}); run setup.ps1")
-    note(f"torch {torch.__version__}, CUDA {torch.version.cuda}, cudnn {torch.backends.cudnn.version()}, "
-         f"GPU {torch.cuda.get_device_name(0)}, driver {driver_version()}")
-    start = time.time()
-    digest = weight_hash(weights)
-    note(f"weights {weights} sha256 {digest[:16]} checked in {time.time() - start:.1f} s")
-    params = request["params"]
-    shape.limit_vram(params["vram_cap"])
-    say("loading the model")
-    start = time.time()
-    pipe = shape.load_pipeline()
-    load_seconds = round(time.time() - start, 1)
-    note(f"model loaded in {load_seconds} s")
-    rgba = Image.open(request["cutout"]).convert("RGBA")
-    say("diffusion")
-    previews = Previews(request["job_dir"], params["steps"], say) if request.get("previews") else None
-    note(f"generating: cutout {rgba.size} sha {sha256_file(Path(request['cutout']))[:16]}, parameters {params}")
-    mesh, stats = shape.generate(pipe, rgba, params["steps"], params["octree"], params["seed"], previews)
-    note(f"generated: {stats}")
-    say("writing the mesh")
-    start = time.time()
-    mesh.export(out)
-    note(f"mesh written in {time.time() - start:.1f} s ({out.stat().st_size} bytes)")
-    stats["model_load_seconds"] = load_seconds
-    licence = ROOT / "repo" / "LICENSE"
-    info = {
-        "engine": "hunyuan3d-2.1-shape",
-        "model": {"repository": shape.REPO, "subfolder": shape.SUB, "revision": shape.REV,
-                  "weights_sha256": digest, "num_chunks": shape.NUM_CHUNKS,
-                  "licence_file_sha256": sha256_file(licence) if licence.exists() else None},
-        "gpu": {"name": torch.cuda.get_device_name(0), "cuda": torch.version.cuda,
-                "total_mb": round(torch.cuda.get_device_properties(0).total_memory / 2**20),
-                "driver": driver_version()},
-    }
-    return mesh, stats, info
-
-
 def driver_version():
     import subprocess
     try:
         return subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
-                              capture_output=True, text=True, timeout=20).stdout.strip() or None
+                              capture_output=True, text=True, timeout=20,
+                              stdin=subprocess.DEVNULL).stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+class Model:
+    """The loaded shape pipeline, kept between jobs."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.pipe = None
+        self.digest = None
+        self.load_seconds = 0.0
+
+    def load(self):
+        start = time.time()
+        tell("loading", step=0, of=1, text="importing libraries")
+        if self.engine == "fake":
+            if os.environ.get("VB_FAKE_LOAD") == "fail":
+                raise SetupError("model weights are missing (simulated)")
+        else:
+            self._load_hunyuan()
+        self.load_seconds = round(time.time() - start, 1)
+        note(f"model ready in {self.load_seconds} s")
+        tell("ready", seconds=self.load_seconds)
+
+    def _load_hunyuan(self):
+        import torch
+
+        from . import shape
+        if not torch.cuda.is_available():
+            raise SetupError("no CUDA GPU is available to PyTorch")
+        weights = shape.snapshot_path() / "model.fp16.ckpt"
+        if not weights.exists():
+            raise SetupError(f"model weights are missing ({weights}); run setup.ps1")
+        note(f"torch {torch.__version__}, CUDA {torch.version.cuda}, cudnn {torch.backends.cudnn.version()}, "
+             f"GPU {torch.cuda.get_device_name(0)}, driver {driver_version()}")
+        start = time.time()
+        self.digest = weight_hash(weights)
+        note(f"weights {weights} sha256 {self.digest[:16]} checked in {time.time() - start:.1f} s")
+        self.pipe = shape.load_pipeline(lambda step, of, text: tell("loading", step=step, of=of, text=text))
+
+    def run(self, request, out):
+        if self.engine == "fake":
+            return run_fake(request, out)
+        return self._run_hunyuan(request, out)
+
+    def _run_hunyuan(self, request, out):
+        import torch
+        from PIL import Image
+
+        from . import shape
+        say("starting")
+        params = request["params"]
+        shape.limit_vram(params["vram_cap"])
+        rgba = Image.open(request["cutout"]).convert("RGBA")
+        say("diffusion")
+        previews = Previews(request["job_dir"], params["steps"], say) if request.get("previews") else None
+        note(f"generating: cutout {rgba.size} sha {sha256_file(Path(request['cutout']))[:16]}, parameters {params}")
+        mesh, stats = shape.generate(self.pipe, rgba, params["steps"], params["octree"], params["seed"], previews,
+                                     guidance=params.get("guidance", 5.0), decoder=params.get("decoder", "standard"),
+                                     report=report)
+        note(f"generated: {stats}")
+        say("writing the mesh")
+        start = time.time()
+        mesh.export(out)
+        note(f"mesh written in {time.time() - start:.1f} s ({out.stat().st_size} bytes)")
+        stats["model_load_seconds"] = self.load_seconds
+        licence = ROOT / "repo" / "LICENSE"
+        info = {
+            "engine": "hunyuan3d-2.1-shape",
+            "model": {"repository": shape.REPO, "subfolder": shape.SUB, "revision": shape.REV,
+                      "weights_sha256": self.digest, "num_chunks": shape.NUM_CHUNKS,
+                      "licence_file_sha256": sha256_file(licence) if licence.exists() else None},
+            "gpu": {"name": torch.cuda.get_device_name(0), "cuda": torch.version.cuda,
+                    "total_mb": round(torch.cuda.get_device_properties(0).total_memory / 2**20),
+                    "driver": driver_version()},
+        }
+        return mesh, stats, info
 
 
 def is_oom(exc):
     return isinstance(exc, MemoryError) or type(exc).__name__ == "OutOfMemoryError" or "out of memory" in str(exc).lower()
 
 
-def main(job_dir):
+def error_result(exc):
+    traceback.print_exc()
+    kind = "oom" if is_oom(exc) else "environment" if isinstance(exc, SetupError) else "error"
+    return {"ok": False, "error_class": kind, "error": f"{type(exc).__name__}: {exc}"[:1000]}
+
+
+def run_job(model, job_dir):
+    """Run the request in job_dir and write result.json. Returns the exit code for this job."""
     job_dir = Path(job_dir)
-    request = json.loads((job_dir / "request.json").read_text(encoding="utf-8"))
-    request["job_dir"] = str(job_dir)
-    os.environ.update(cache_env())
-    os.environ["HF_HUB_OFFLINE"] = "1"  # weights come from the pinned local revision only
-    if request.get("parent_pid"):
-        watch_parent(request["parent_pid"])
-    out = job_dir / "model.glb"
-    note(f"worker started: python {platform.python_version()}, request {json.dumps(request)}")
     try:
-        run = run_fake if request["engine"] == "fake" else run_hunyuan
-        mesh, stats, info = run(request, out)
+        request = json.loads((job_dir / "request.json").read_text(encoding="utf-8"))
+        request["job_dir"] = str(job_dir)
+        note(f"worker started: python {platform.python_version()}, request {json.dumps(request)}")
+        mesh, stats, info = model.run(request, job_dir / "model.glb")
         result = {"ok": True, "stats": {**stats, **mesh_metrics(mesh)}, "environment": environment(), **info}
         code = 0
     except BaseException as exc:  # report everything, including SystemExit from libraries
-        traceback.print_exc()
-        kind = "oom" if is_oom(exc) else "environment" if isinstance(exc, SetupError) else "error"
-        result = {"ok": False, "error_class": kind, "error": f"{type(exc).__name__}: {exc}"[:1000]}
-        code = 3 if kind == "oom" else 2
+        result = error_result(exc)
+        code = 3 if result["error_class"] == "oom" else 2
     (job_dir / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return code
+
+
+def finish(code):
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)  # skip slow or fragile native teardown
 
 
+def serve(engine, parent_pid):
+    os.environ.update(cache_env())
+    os.environ["HF_HUB_OFFLINE"] = "1"  # weights come from the pinned local revision only
+    watch_parent(parent_pid)
+    note(f"shape model worker pid {os.getpid()} starting, engine {engine}")
+    model = Model(engine)
+    try:
+        model.load()
+    except BaseException as exc:
+        result = error_result(exc)
+        tell("load_failed", error_class=result["error_class"], error=result["error"])
+        finish(3 if result["error_class"] == "oom" else 2)
+    while True:
+        line = sys.stdin.readline()
+        if not line.strip():
+            note("worker told to stop")
+            finish(0)
+        code = run_job(model, json.loads(line)["job_dir"])
+        sys.stdout.flush()
+        sys.stderr.flush()
+        tell("done", code=code)
+        if code:
+            note("ending the worker after a failed job; a new one will load the model again")
+            finish(code)
+        if model.pipe is not None:
+            model.pipe.release()  # nothing stays on the GPU between jobs
+            note("GPU memory released; the model stays loaded in main memory")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if len(sys.argv) != 4 or sys.argv[1] != "--serve":
+        sys.exit("usage: python -m app.worker --serve <engine> <server pid>")
+    serve(sys.argv[2], int(sys.argv[3]))

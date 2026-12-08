@@ -10,6 +10,8 @@ SETTINGS_PATH = ROOT / "settings.json"
 
 REMBG_MODELS = ("isnet-general-use", "u2net")
 OCTREE_CHOICES = (128, 256, 320, 384, 448, 512)
+DECODER_CHOICES = ("standard", "flashvdm")
+SHAPE_PARAMS = ("steps", "octree", "seed", "guidance", "decoder")
 
 DEFAULTS = {
     "port": 8765,
@@ -17,6 +19,12 @@ DEFAULTS = {
     "steps": 50,
     "octree": 384,
     "seed": 1234,
+    "guidance": 5.0,
+    "decoder": "standard",
+    # "Vary": how far steps and guidance may move; "Build variation": share by which build settings move
+    "vary_steps": 8,
+    "vary_guidance": 1.0,
+    "vary_build": 0.15,
     "rembg_model": "isnet-general-use",
     "vram_cap": 0.95,
     "job_timeout_minutes": 30,
@@ -46,6 +54,15 @@ def _int(value, low, high):
     return number
 
 
+def _float(value, low, high):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"must be a number from {low} to {high}")
+    number = float(value)
+    if not low <= number <= high:
+        raise ValueError(f"must be from {low} to {high}")
+    return number
+
+
 def check_param(name, value):
     """Validate one generation parameter (used by settings and by job requests)."""
     if name == "steps":
@@ -57,6 +74,12 @@ def check_param(name, value):
         if number not in OCTREE_CHOICES:
             raise ValueError("must be one of " + ", ".join(map(str, OCTREE_CHOICES)))
         return number
+    if name == "guidance":
+        return round(_float(value, 1.0, 20.0), 2)
+    if name == "decoder":
+        if value not in DECODER_CHOICES:
+            raise ValueError("must be one of " + ", ".join(DECODER_CHOICES))
+        return value
     raise ValueError(f"unknown parameter {name}")
 
 
@@ -105,8 +128,11 @@ def validate(raw):
 
     take("port", lambda v: _int(v, 1024, 65535))
     take("data_folder", folder)
-    for name in ("steps", "octree", "seed"):
+    for name in SHAPE_PARAMS:
         take(name, lambda v, n=name: check_param(n, v))
+    take("vary_steps", lambda v: _int(v, 0, 50))
+    take("vary_guidance", lambda v: _float(v, 0.0, 5.0))
+    take("vary_build", lambda v: _float(v, 0.0, 0.5))
     take("rembg_model", model)
     take("vram_cap", cap)
     take("job_timeout_minutes", lambda v: _int(v, 1, 600))

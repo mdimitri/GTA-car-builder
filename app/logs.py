@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import APP_ID, VERSION
 from .config import ROOT
+from .events import hub
 
 MAX_BYTES, BACKUPS = 5 * 1024 * 1024, 10
 KEEP_ITEM_LOGS = 400                       # per-job and per-model files
@@ -54,6 +55,22 @@ class _Formatter(logging.Formatter):
         return clean(super().format(record))
 
 
+class _ToStatusBar(logging.Handler):
+    """The same records as app.log, for the status bar. Routine request lines are left out."""
+
+    def emit(self, record):
+        if record.name == "vb.http" and record.levelno < logging.WARNING:
+            return
+        try:
+            hub.line(self.format(record))
+        except Exception:  # showing a line must never break what is being logged
+            self.handleError(record)
+
+
+_bar = _ToStatusBar()
+_bar.setFormatter(_Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S"))
+
+
 def setup():
     """Point the "vb" logger (and uvicorn's) at the log folder. Safe to call again."""
     global _handler, _crash_file
@@ -75,6 +92,8 @@ def setup():
             logger.addHandler(_handler)
             logger.setLevel(logging.DEBUG if name == "vb" else logging.INFO)
         log.propagate = False
+        if _bar not in log.handlers:
+            log.addHandler(_bar)
         prune(target / "jobs")
     return path
 
@@ -110,22 +129,39 @@ def prune(items):
         old.unlink(missing_ok=True)
 
 
-def append(name, text):
-    """Add raw text to logs/jobs/<name>.log. Never raises: logging must not break a job."""
+def _write(path, text):
     try:
-        target = folder() / "jobs"
-        target.mkdir(parents=True, exist_ok=True)
-        with _lock, open(target / f"{name}.log", "a", encoding="utf-8", errors="replace") as handle:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _lock, open(path, "a", encoding="utf-8", errors="replace") as handle:
             handle.write(clean(text))
     except OSError:
-        log.exception("could not write the log of %s", name)
+        log.exception("could not write %s", path.name)
+
+
+def append(name, text):
+    """Add raw text to logs/jobs/<name>.log. Never raises: logging must not break a job."""
+    _write(folder() / "jobs" / f"{name}.log", text)
+    hub.line(clean(text))
+
+
+def append_worker(text):
+    """Output of the shape model worker while it belongs to no job: logs/worker.log."""
+    path = folder() / "worker.log"
+    try:
+        if path.stat().st_size > MAX_BYTES:
+            os.replace(path, folder() / "worker.log.1")
+    except OSError:
+        pass
+    _write(path, text)
+    hub.line(clean(text))
 
 
 def event(name, message, *args, level=logging.INFO):
     """One line in both app.log and the item's own file, e.g. name="job-3"."""
     text = message % args if args else message
     log.log(level, "[%s] %s", name.replace("-", " "), text)
-    append(name, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {logging.getLevelName(level)} {text}\n")
+    _write(folder() / "jobs" / f"{name}.log",
+           f"{time.strftime('%Y-%m-%d %H:%M:%S')} {logging.getLevelName(level)} {text}\n")
 
 
 def digest(value):

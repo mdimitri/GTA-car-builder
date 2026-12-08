@@ -92,6 +92,7 @@ def read_glb(path):
         parts = []
         for part in document["meshes"][node["mesh"]]["primitives"]:
             parts.append({"material": document["materials"][part["material"]]["name"],
+                          "colours": read(part["attributes"]["COLOR_0"]),
                           "positions": read(part["attributes"]["POSITION"]),
                           "indices": read(part["indices"]).reshape(-1, 3)})
         nodes[node["name"]] = {"translation": node.get("translation", [0, 0, 0]), "primitives": parts}

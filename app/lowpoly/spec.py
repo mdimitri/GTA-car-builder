@@ -21,7 +21,7 @@ LINE_WIDTH = 0.014
 MAX_SHAPES, MAX_POINTS = 120, 64
 
 # face labels in the built model
-PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE = range(10)
+PAINT, GLASS, BUMPER, LAMP_FRONT, LAMP_REAR, PLATE, TRIM, DOOR_LINE, UNDER, LAMP_SIDE, ROOF = range(11)
 PRIORITY = ("bumper", "trim", "door_line", "plate", "lamp", "window", "screen")  # later wins
 
 
