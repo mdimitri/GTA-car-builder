@@ -4,6 +4,7 @@ import os
 import random
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -162,6 +163,14 @@ class MeasureTests(unittest.TestCase):
         along_z = v[:, [2, 1, 0]]
         self.assertEqual(align.orientation(along_z)["turn"], 180)
         self.assertEqual(align.orientation(along_z * (1, 1, -1))["turn"], 0)
+
+    def test_poor_fits_of_the_earlier_search_are_queued_again(self):
+        rows = [{"id": 1, "camera": {"iou": 0.6}}, {"id": 2, "camera": {"iou": 0.97}},
+                {"id": 3, "camera": {"iou": 0.6, "passes": 2}}]
+        scorer = scoring.Scorer(mock.Mock(query=lambda sql: rows), None, Path("."), None)
+        with mock.patch.object(scorer, "later") as later, mock.patch("app.scoring.logs.event"):
+            self.assertEqual(scorer.refresh_poor(), [1])
+        later.assert_called_once_with(1)
 
     def test_mesh_can_be_turned_a_quarter(self):
         v = np.array(((0.0, 0.0, 2.0), (-1.0, 0.0, 0.0)))   # nose along +z, one point on the car's right

@@ -65,7 +65,8 @@ For each mesh the app searches the camera of the photo (yaw, pitch, roll, distan
 the mesh silhouette overlap the cutout best, on the CPU. Score = 100 x overlap (IoU) - 0.5 x mirror residual (mm) -
 0.15 x wheel residual (mm), at the profile's real size. The overlay picture shows the fitted silhouette on the photo.
 It is a guide, not a judgement of quality: look at the meshes. A fit below IoU 0.93 is followed by a much wider
-search; below 0.9 the page warns, and the camera is fitted again when it is next needed. Loose slivers that a shape
+search; below 0.9 the page warns, and the camera is fitted again when it is next needed.
+Poor fits stored by an earlier version are redone when the app starts. Loose slivers that a shape
 decoder leaves around the car (FlashVDM writes very many) are removed from new meshes and ignored in older ones.
 
 ## How jobs behave

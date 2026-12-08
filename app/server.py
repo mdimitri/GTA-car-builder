@@ -67,6 +67,8 @@ def create_app(settings_path=config.SETTINGS_PATH, engine="hunyuan", remover=Non
         closing.clear()
         if start_worker:
             manager.start()
+            if engine != "fake":
+                scorer.refresh_poor()
         yield
         closing.set()
         manager.stop()

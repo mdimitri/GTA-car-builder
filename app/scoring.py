@@ -56,6 +56,18 @@ class Scorer:
             self.thread.start()
         self.waiting.put(job_id)
 
+    def refresh_poor(self):
+        """Queue again every poor fit made by the earlier search (its cameras have no "passes").
+
+        Those were often caused by debris in the mesh, and a stored score is otherwise shown for ever.
+        """
+        stale = [job["id"] for job in self.db.query("SELECT * FROM job WHERE state='succeeded' AND camera IS NOT NULL")
+                 if job["camera"]["iou"] < 0.9 and "passes" not in job["camera"]]
+        for job_id in stale:
+            logs.event(f"job-{job_id}", "poor camera fit from the earlier search; fitting again")
+            self.later(job_id)
+        return stale
+
     def _loop(self):
         while True:
             job_id = self.waiting.get()
