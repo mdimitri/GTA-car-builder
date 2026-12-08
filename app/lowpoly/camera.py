@@ -162,18 +162,54 @@ def fit(v, f, alpha, progress=None):
     fine = shrink(alpha, FINE_SIDE)
     state["best"] = 0.0
     best = search(best, fine, np.array(STEPS) / 4, 250)[0]
-    size = (fine.shape[1], fine.shape[0])
-    final = iou(silhouette(v, f, best, centre, radius, size), fine)
-    yaw, pitch, roll, log_distance, log_scale, cx, cy = (float(x) for x in best)
-    height, width = np.asarray(alpha).shape
+    out = describe(v, f, alpha, best, state["evaluations"], passes)
     if progress:
-        progress(f"Camera fit: IoU {final:.3f} after {state['evaluations']} evaluations (finished)")
+        progress(f"Camera fit: IoU {out['iou']:.3f} after {state['evaluations']} evaluations (finished)")
+    return out
+
+
+def describe(v, f, alpha, params, evaluations=0, passes=1):
+    """The stored form of a camera, with its overlap with the cutout."""
+    v, f = np.asarray(v, np.float64), np.asarray(f, np.int64)
+    centre, radius = frame(v)
+    fine = shrink(alpha, FINE_SIDE)
+    final = iou(silhouette(v, f, params, centre, radius, (fine.shape[1], fine.shape[0])), fine)
+    yaw, pitch, roll, log_distance, log_scale, cx, cy = (float(x) for x in params)
+    height, width = np.asarray(alpha).shape
     return {"yaw": round(math.degrees(yaw) % 360, 3), "pitch": round(math.degrees(pitch), 3),
             "roll": round(math.degrees(roll), 3), "distance": round(math.exp(log_distance) * radius, 5),
             "focal": round(max(width, height) * math.exp(log_scale + log_distance), 2),  # pixels of the photo
             "cx": round(cx, 5), "cy": round(cy, 5), "width": int(width), "height": int(height),
             "centre": [round(float(x), 5) for x in centre], "radius": round(radius, 5),
-            "params": [float(x) for x in best], "iou": round(final, 4), "evaluations": state["evaluations"], "passes": passes}
+            "params": [float(x) for x in params], "iou": round(final, 4), "evaluations": evaluations, "passes": passes}
+
+
+def clip(params):
+    return np.array([min(max(float(p), low), high) for p, (low, high) in zip(params, LIMITS)])
+
+
+def refine(v, f, alpha, start, progress=None):
+    """Improve a camera set by hand. Only its neighbourhood is searched, so it stays the same view."""
+    v, f = np.asarray(v, np.float64), np.asarray(f, np.int64)
+    centre, radius = frame(v)
+    best, count = clip(start), 0
+    for side, steps in ((SEARCH_SIDE, np.array(STEPS) / 2), (SEARCH_SIDE, np.array(STEPS) / 3),
+                        (FINE_SIDE, np.array(STEPS) / 4)):
+        mask = shrink(alpha, side)
+        size = (mask.shape[1], mask.shape[0])
+
+        def cost(params):
+            return 1.0 - iou(silhouette(v, f, clip(params), centre, radius, size), mask)
+
+        found = minimize(cost, best, method="Nelder-Mead",
+                         options={"initial_simplex": np.vstack((best, best + np.diag(steps))), "maxiter": 300,
+                                  "xatol": 1e-3, "fatol": 1e-4})
+        count += found.nfev
+        if found.fun <= cost(best):
+            best = clip(found.x)
+        if progress:
+            progress(f"Refining the camera: IoU {1.0 - cost(best):.3f} after {count} evaluations")
+    return describe(v, f, alpha, best, count)
 
 
 def apply(camera, points, size=None):

@@ -286,7 +286,10 @@ def score_mesh(folder, request):
         calls[0] += 1
         say(text, min(0.85, 0.05 + calls[0] * 0.01))
 
-    fitted = camera.fit(small_v, small_f, alpha, progress=progress)
+    if request.get("camera"):  # set by hand: keep it as it is
+        fitted = {**camera.describe(small_v, small_f, alpha, camera.clip(request["camera"])), "manual": True}
+    else:
+        fitted = camera.fit(small_v, small_f, alpha, progress=progress)
     t = step(f"camera: { {k: v for k, v in fitted.items() if k != 'params'} }", t)
     say(f"Camera fit: IoU {fitted['iou']:.3f}; drawing the overlay", 0.88)
     factor = min(1.0, 900 / max(alpha.shape))
@@ -307,6 +310,18 @@ def score_mesh(folder, request):
     step(f"score {total}: IoU {fitted['iou']}, mirror residual {parts['mirror_mm']} mm, "
          f"wheel residual {parts['wheel_mm']} mm", t)
     return {"camera": fitted, "score": {"total": total, "iou": fitted["iou"], **parts}}
+
+
+def refine_camera(folder, request):
+    """Improve a camera the user set by hand; nothing is stored."""
+    from . import camera
+
+    say("Refining the camera: loading the mesh and the photo", 0.05)
+    v, f = reduce_faces(*load_mesh(request["mesh"]), 5000)
+    _, alpha = load_cutout(request["cutout"])
+    result = camera.refine(v, f, alpha, request["camera"], progress=lambda text: say(text, 0.6))
+    step(f"refined camera: IoU {result['iou']}, parameters {result['params']}")
+    return result
 
 
 def photo_colours(folder, request):
@@ -341,7 +356,8 @@ def photo_colours(folder, request):
     return result
 
 
-TASKS = {"prepare": prepare, "build": build_model, "edges": edges, "score": score_mesh, "colours": photo_colours}
+TASKS = {"prepare": prepare, "build": build_model, "edges": edges, "score": score_mesh, "colours": photo_colours,
+         "refine": refine_camera}
 
 
 def main():

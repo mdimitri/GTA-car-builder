@@ -244,6 +244,18 @@ def known_camera(v, size):
 
 
 class PhotoTests(unittest.TestCase):
+    def test_a_camera_set_by_hand_is_measured_and_refined(self):
+        v, f = stepped_body()
+        truth = known_camera(v, (400, 300))
+        alpha = camera.silhouette(v, f, truth["params"], np.array(truth["centre"]), truth["radius"], (400, 300))
+        alpha = alpha.astype(np.uint8) * 255
+        self.assertGreater(camera.describe(v, f, alpha, truth["params"])["iou"], 0.97)
+        rough = np.array(truth["params"]) + (0.12, 0.06, 0.03, 0.2, 0.05, 0.02, -0.02)
+        before = camera.describe(v, f, alpha, rough)["iou"]
+        better = camera.refine(v, f, alpha, rough)
+        self.assertGreater(better["iou"], max(before, 0.93))
+        self.assertEqual(camera.clip((0, 9, 0, -9, 0, 0, 0))[1], camera.LIMITS[1][1])
+
     def test_camera_fit_finds_the_silhouette(self):
         v, f = stepped_body()
         truth = known_camera(v, (400, 300))

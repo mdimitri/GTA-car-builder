@@ -67,7 +67,7 @@ function scoreCell(job, refresh) {
     score.iou < 0.9 ? h('div', { class: 'warn' }, 'Poor match with the photo. Press "Score again"; if it stays low, open the picture below and check the cutout and the shape.') : null,
     h('a', { href: `/api/jobs/${job.id}/overlay.jpg?s=${score.overlay.slice(0, 8)}`, target: '_blank', title: 'The photo with the fitted silhouette' },
       h('img', { class: 'overlay-thumb', src: `/api/jobs/${job.id}/overlay.jpg?s=${score.overlay.slice(0, 8)}`, alt: 'photo with the fitted silhouette' })),
-    run);
+    h('div', { class: 'row' }, run, h('a', { href: `#/align/${job.id}`, title: 'Rotate the mesh and set the field of view over the see-through photo' }, 'Align by hand…')));
 }
 
 function jobButtons(job, refresh, view, existing = null) {
@@ -774,7 +774,7 @@ async function logsPage(params) {
 
 async function route() {
   const section = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
-  const home = ['', 'vehicle', 'model'].includes(section) ? '' : (section === 'job' ? 'jobs' : section);
+  const home = ['', 'vehicle', 'model', 'align'].includes(section) ? '' : (section === 'job' ? 'jobs' : section);
   document.querySelectorAll('header nav a').forEach((link) => link.classList.toggle('current', link.getAttribute('href') === `#/${home}`));
   generation += 1;
   cleanup.forEach((fn) => fn());
@@ -790,6 +790,11 @@ async function route() {
     model: () => {
       const mine = generation;
       return modelPage(Number(id), { show, onCleanup: (fn) => cleanup.push(fn), current: () => mine === generation });
+    },
+    align: async () => {
+      const mine = generation;
+      const { alignPage } = await import('./align.js');
+      return alignPage(Number(id), { show, onCleanup: (fn) => cleanup.push(fn), current: () => mine === generation });
     },
     settings: settingsPage,
     logs: () => logsPage(new URLSearchParams(query)),
