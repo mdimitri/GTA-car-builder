@@ -13,6 +13,8 @@ const KINDS = { // kind: [views it may be drawn in, colour, label]
 };
 const VIEW_NAMES = { side: 'Right side', front: 'Front', rear: 'Rear' };
 const SNAP = 0.01;
+const CELL = 0.05; // metres; crease points are looked up in cells of this size
+const crease = { radius: 8, show: false }; // kept while the page is open
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const isLine = (shape) => shape.kind === 'door_line';
@@ -38,6 +40,48 @@ export function outlineEditor(model, onSaved) {
   const notes = h('div', {});
   const versions = h('select', {});
   let canvas = null;
+  let target = null; // the crease point the pointer would snap to
+  const maps = {};   // view -> { cells, path } once loaded
+
+  async function loadCreases(which) {
+    if (maps[which]) return;
+    maps[which] = { cells: new Map(), path: '' };
+    try {
+      const points = await api(`models/${model.id}/edges/${which}?s=${model.stamp}`);
+      const { cells } = maps[which];
+      const path = [];
+      for (const [u, v] of points) {
+        const key = `${Math.floor(u / CELL)},${Math.floor(v / CELL)}`;
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push([u, v]);
+        path.push(`M${u} ${-v}h0`);
+      }
+      maps[which].path = path.join('');
+      if (which === view) draw();
+    } catch (error) {
+      delete maps[which];
+      toast(`No crease snapping: ${error.message}`, true);
+    }
+  }
+
+  // The nearest crease point within the snap radius (in screen pixels), or null.
+  function nearestCrease([u, v]) {
+    const map = maps[view];
+    if (!map || !crease.radius || !canvas) return null;
+    const reach = crease.radius * canvas.pixel();
+    const span = Math.ceil(reach / CELL);
+    let best = null;
+    let distance = reach;
+    for (let i = -span; i <= span; i += 1) {
+      for (let j = -span; j <= span; j += 1) {
+        for (const point of map.cells.get(`${Math.floor(u / CELL) + i},${Math.floor(v / CELL) + j}`) || []) {
+          const d = Math.hypot(point[0] - u, point[1] - v);
+          if (d <= distance) { distance = d; best = point; }
+        }
+      }
+    }
+    return best;
+  }
 
   function showNotes(list) {
     notes.replaceChildren(...list.map((text) => h('div', { class: 'warn' }, text)));
@@ -85,8 +129,13 @@ export function outlineEditor(model, onSaved) {
     changed();
   }
 
-  function snap([u, v], event) {
+  // Alt places freely; else the nearest crease (single points only), else a 1 cm grid.
+  function snap([u, v], event, creases = true) {
     if (event && event.altKey) return [u, v];
+    const found = creases ? nearestCrease([u, v]) : null;
+    if (found) {
+      return [view !== 'side' && Math.abs(found[0]) < 0.03 ? 0 : found[0], found[1]];
+    }
     let a = Math.round(u / SNAP) * SNAP;
     if (view !== 'side' && Math.abs(a) < 0.03) a = 0; // symmetry line
     return [Number(a.toFixed(4)), Number((Math.round(v / SNAP) * SNAP).toFixed(4))];
@@ -125,6 +174,7 @@ export function outlineEditor(model, onSaved) {
     if (!canvas) return;
     const px = canvas.pixel();
     const items = [];
+    if (crease.show && maps[view]) items.push(s('path', { d: maps[view].path, class: 'creases' }));
     spec.shapes.forEach((shape, index) => {
       if (shape.view !== view) return;
       const colour = KINDS[shape.kind][1];
@@ -148,6 +198,12 @@ export function outlineEditor(model, onSaved) {
       const all = pointer ? [...draft, pointer] : draft;
       items.push(s('path', { d: path(all, false), class: 'draft' }));
       draft.forEach(([u, v]) => items.push(s('circle', { cx: u, cy: -v, r: px * 4, class: 'handle', stroke: '#111' })));
+    }
+    if (target) {
+      const [u, v] = target;
+      const r = px * 7;
+      items.push(s('circle', { cx: u, cy: -v, r, class: 'snap' }),
+        s('path', { d: `M${u - 1.8 * r} ${-v}h${3.6 * r}M${u} ${-v - 1.8 * r}v${3.6 * r}`, class: 'snap' }));
     }
     canvas.layer.replaceChildren(...items);
   }
@@ -197,14 +253,17 @@ export function outlineEditor(model, onSaved) {
       if (!moved && Math.hypot(now[0] - raw[0], now[1] - raw[1]) < canvas.pixel() * 3) return;
       moved = true;
       const shape = spec.shapes[selected];
-      if (corner >= 0) shape.points[corner] = snap(now, e);
-      else shape.points = original.map(([u, v]) => snap([u + now[0] - raw[0], v + now[1] - raw[1]], e));
+      if (corner >= 0) {
+        target = e.altKey ? null : nearestCrease(now);
+        shape.points[corner] = snap(now, e);
+      } else shape.points = original.map(([u, v]) => snap([u + now[0] - raw[0], v + now[1] - raw[1]], e, false));
       draw();
     };
     const up = () => {
       canvas.svg.removeEventListener('pointermove', move);
       canvas.svg.removeEventListener('pointerup', up);
-      if (moved) { remember(before); changed(); }
+      target = null;
+      if (moved) { remember(before); changed(); } else draw();
     };
     canvas.svg.addEventListener('pointermove', move);
     canvas.svg.addEventListener('pointerup', up);
@@ -236,14 +295,18 @@ export function outlineEditor(model, onSaved) {
   }
 
   function open() {
+    target = null;
     canvas = stage(model.id, view, model.info.views[view], model.stamp);
+    loadCreases(view);
     canvas.onZoom(draw);
     canvas.svg.addEventListener('pointerdown', pointerDown);
     canvas.svg.addEventListener('pointermove', (event) => {
-      if (!draft) return;
-      pointer = snap(canvas.at(event), event);
+      if (tool === 'select') return;
+      target = event.altKey ? null : nearestCrease(canvas.at(event));
+      if (draft) pointer = snap(canvas.at(event), event);
       draw();
     });
+    canvas.svg.addEventListener('pointerleave', () => { if (target) { target = null; draw(); } });
     canvas.svg.addEventListener('dblclick', (event) => {
       if (draft) return finish();
       const shape = spec.shapes[selected];
@@ -274,13 +337,23 @@ export function outlineEditor(model, onSaved) {
     try { listVersions((await api(`models/${model.id}`)).spec_versions); } catch { /* the list stays as it was */ }
   });
 
+  const radius = h('input', { type: 'range', min: 0, max: 30, step: 1, value: crease.radius });
+  const radiusText = h('span', { class: 'value' });
+  const writeRadius = () => { radiusText.textContent = crease.radius ? `${crease.radius} px` : 'off'; };
+  radius.addEventListener('input', () => { crease.radius = Number(radius.value); writeRadius(); });
+  writeRadius();
+  const showCreases = h('input', { type: 'checkbox', checked: crease.show });
+  showCreases.addEventListener('change', () => { crease.show = showCreases.checked; draw(); });
+
   listVersions(model.spec_versions);
   showNotes(model.spec_warnings);
   root.append(
     viewBar, toolBar,
+    h('div', { class: 'row' }, h('label', { title: 'Points snap to the nearest edge of the mesh within this distance' },
+      'Snap to creases', h('span', { class: 'slider' }, radius, radiusText)), h('label', {}, showCreases, 'show the creases')),
     h('p', { class: 'muted' }, 'Pick a kind, click the corners, then click the first corner (or press Enter) to close. '
       + 'In Select mode drag shapes or corners, double-click an edge to add a corner, Delete removes. '
-      + 'Mouse wheel zooms, right-drag pans, Alt turns snapping off. In front and rear views, draw on one half; it is mirrored.'),
+      + 'Mouse wheel zooms, right-drag pans, Hold Alt to place a point freely. In front and rear views, draw on one half; it is mirrored.'),
     holder,
     h('div', { class: 'row' },
       h('button', { onclick: () => step(undo, redo) }, 'Undo'), h('button', { onclick: () => step(redo, undo) }, 'Redo'),

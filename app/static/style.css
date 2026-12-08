@@ -10,7 +10,7 @@ header .brand { font-weight: 700; color: var(--text); text-decoration: none; }
 nav { display: flex; gap: 16px; }
 a { color: var(--accent); }
 #engine { margin-left: auto; color: var(--warn); }
-main { max-width: 1200px; margin: 0 auto; padding: 20px; }
+main { max-width: 1200px; margin: 0 auto; padding: 20px 20px calc(20px + var(--status-height, 40px)); }
 h1 { font-size: 20px; margin: 0 0 12px; }
 h2 { font-size: 16px; margin: 0 0 8px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
@@ -49,7 +49,7 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line
 pre { overflow: auto; max-height: 320px; background: var(--bg); padding: 10px; border-radius: 6px; font-size: 12px; }
 progress { width: 120px; }
 .form { display: grid; grid-template-columns: 220px 1fr; gap: 10px; align-items: center; max-width: 700px; }
-#toast { position: fixed; right: 16px; bottom: 16px; max-width: 420px; display: flex; flex-direction: column; gap: 8px; }
+#toast { position: fixed; right: 16px; bottom: calc(16px + var(--status-height, 40px)); z-index: 30; max-width: 420px; display: flex; flex-direction: column; gap: 8px; }
 #toast div { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 10px 12px; box-shadow: 0 4px 16px #0004; }
 #toast div.error { border-left-color: var(--bad); }
 .tabs { margin-bottom: 12px; }
@@ -68,3 +68,36 @@ progress { width: 120px; }
 .stage .handle { fill: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: pointer; }
 .stage .wheel { fill: #d1242f18; stroke: #d1242f; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: ew-resize; }
 pre.log { max-height: 60vh; min-height: 200px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#statusbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -2px 10px #0000000f; font-size: 13px; cursor: pointer; }
+.status-head { display: flex; gap: 12px; align-items: center; padding: 5px 16px; }
+.status-head button { margin-left: auto; padding: 1px 10px; font-size: 12px; }
+.status-model::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; background: var(--muted); }
+.status-model.status-ready::before { background: var(--good); }
+.status-model.status-loading::before { background: var(--accent); animation: pulse 1s infinite alternate; }
+.status-model.status-failed::before { background: var(--bad); }
+@keyframes pulse { from { opacity: .3; } to { opacity: 1; } }
+.status-tasks { max-height: 22vh; overflow: auto; }
+.status-task { display: grid; grid-template-columns: minmax(150px, 260px) minmax(120px, 1fr) minmax(0, 2fr) 90px; gap: 12px; align-items: center; padding: 3px 16px; border-bottom: 1px solid var(--line); }
+.status-task b, .status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-task progress { width: 100%; height: 12px; accent-color: var(--accent); }
+.status-task.status-done progress { accent-color: var(--good); }
+.status-task.status-failed .status-text { color: var(--bad); }
+.status-time { text-align: right; }
+pre.status-log { margin: 0; max-height: 40vh; border-radius: 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; cursor: auto; }
+.slider { display: inline-flex; gap: 8px; align-items: center; }
+.slider input[type=range] { width: 220px; padding: 0; border: 0; }
+.slider .value { min-width: 96px; font-variant-numeric: tabular-nums; }
+.form.wide { max-width: 860px; margin-bottom: 12px; }
+.default { margin-left: 8px; font-size: 12px; }
+h2.group { margin-top: 12px; }
+.legend { margin-top: 8px; }
+.legend-bar { height: 12px; border-radius: 4px; }
+.legend-ticks { display: flex; justify-content: space-between; font-size: 12px; }
+.swatch { display: inline-flex; gap: 6px; align-items: center; margin-right: 8px; }
+.chip { display: inline-block; width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--line); }
+.thumb { max-width: 220px; max-height: 80px; display: block; }
+.overlay-thumb { max-width: 150px; max-height: 100px; display: block; border: 1px solid var(--line); border-radius: 4px; }
+tr.chosen { background: #1f6feb12; }
+.stage .creases { stroke: #1f9d55; stroke-width: 3; stroke-linecap: round; vector-effect: non-scaling-stroke; fill: none; opacity: .7; pointer-events: none; }
+.stage .snap { fill: none; stroke: #0a7d33; stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }

@@ -1,4 +1,4 @@
-// GLB viewer for the untextured shape meshes.
+// GLB viewer for the untextured shape meshes, the error heat map and the detail brush.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -13,6 +13,7 @@ export function createViewer(container) {
   camera.add(new THREE.DirectionalLight(0xffffff, 1.6));
   scene.add(camera, new THREE.HemisphereLight(0xdfe8ff, 0x303030, 1.4));
   const controls = new OrbitControls(camera, renderer.domElement);
+  const usualButtons = { ...controls.mouseButtons };
   const material = new THREE.MeshStandardMaterial({ color: 0x8d97a6, roughness: 0.7, metalness: 0.05, side: THREE.DoubleSide });
   let model = null;
   let alive = true;
@@ -58,6 +59,131 @@ export function createViewer(container) {
     guideGroup = null;
   }
 
+  function frame(object, key, fit) {
+    const centre = new THREE.Vector3();
+    let radius = 1.2;
+    if (fit) {
+      const bounds = new THREE.Box3().setFromObject(object);
+      bounds.getCenter(centre);
+      radius = bounds.getSize(new THREE.Vector3()).length() / 2;
+    }
+    if (key !== undefined && key === framed) return;
+    framed = key;
+    const distance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2));
+    // front 3/4 view: shape meshes face +Z, game models face +X; up is +Y
+    camera.position.set(0.7, 0.35, 0.7).normalize().multiplyScalar(distance).add(centre);
+    camera.near = distance / 100;
+    camera.far = distance * 10;
+    camera.updateProjectionMatrix();
+    controls.target.copy(centre);
+  }
+
+  // ---------------------------------------------------------------- the detail brush
+  let painting = null; // { half vertices, weights, geometry, brush(), changed() }
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  const cursorGeometry = new THREE.SphereGeometry(1, 24, 16);
+  const cursorMaterial = new THREE.MeshBasicMaterial({ color: 0x1c2026, wireframe: true, transparent: true, opacity: 0.18 });
+  const cursors = [new THREE.Mesh(cursorGeometry, cursorMaterial), new THREE.Mesh(cursorGeometry, cursorMaterial)];
+  cursors.forEach((c) => { c.visible = false; scene.add(c); });
+  const srgb = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+  const NEUTRAL = srgb(0.66, 0.69, 0.74);
+  const MORE = srgb(0.86, 0.24, 0.08);
+  const LESS = srgb(0.1, 0.38, 0.85);
+
+  function recolour(indices) {
+    const { weights, count, geometry } = painting;
+    const colours = geometry.attributes.color;
+    const colour = new THREE.Color();
+    for (const i of indices) {
+      const w = weights[i];
+      colour.copy(NEUTRAL).lerp(w > 0 ? MORE : LESS, Math.min(1, Math.abs(w)));
+      colours.setXYZ(i, colour.r, colour.g, colour.b);
+      colours.setXYZ(i + count, colour.r, colour.g, colour.b); // the mirrored half shows the same
+    }
+    colours.needsUpdate = true;
+  }
+
+  function hit(event) {
+    const box = renderer.domElement.getBoundingClientRect();
+    pointer.set(((event.clientX - box.left) / box.width) * 2 - 1, -((event.clientY - box.top) / box.height) * 2 + 1);
+    raycaster.setFromCamera(pointer, camera);
+    const found = raycaster.intersectObject(model, true);
+    return found.length ? found[0].point : null;
+  }
+
+  function showCursor(point) {
+    const { radius } = painting.brush();
+    cursors.forEach((cursor, side) => {
+      cursor.visible = Boolean(point);
+      if (!point) return;
+      cursor.position.set(point.x, point.y, side ? -point.z : point.z);
+      cursor.scale.setScalar(radius);
+    });
+  }
+
+  function stamp(point) {
+    const { mode, radius, strength } = painting.brush();
+    const { half, weights, count } = painting;
+    const z = Math.abs(point.z); // painting either side paints both
+    const touched = [];
+    for (let i = 0; i < count; i += 1) {
+      const dx = half[3 * i] - point.x;
+      const dy = half[3 * i + 1] - point.y;
+      const dz = half[3 * i + 2] - z;
+      const squared = dx * dx + dy * dy + dz * dz;
+      if (squared >= radius * radius) continue;
+      const falloff = Math.min(1, 2 * (1 - Math.sqrt(squared) / radius)); // full in the inner half
+      const before = weights[i];
+      if (mode === 'more') weights[i] = Math.max(before, strength * falloff);
+      else if (mode === 'less') weights[i] = Math.min(before, -strength * falloff);
+      else weights[i] = before * (1 - strength * falloff);
+      if (Math.abs(weights[i]) < 0.02) weights[i] = 0;
+      if (weights[i] !== before) touched.push(i);
+    }
+    if (touched.length) {
+      recolour(touched);
+      painting.dirty = true;
+    }
+  }
+
+  let stroking = false;
+  const move = (event) => {
+    if (!painting) return;
+    const point = hit(event);
+    showCursor(point);
+    if (stroking && point) stamp(point);
+  };
+  const down = (event) => {
+    if (!painting || event.button !== 0) return;
+    const point = hit(event);
+    if (!point) return;
+    stroking = true;
+    renderer.domElement.setPointerCapture(event.pointerId);
+    stamp(point);
+  };
+  const up = () => {
+    if (!stroking) return;
+    stroking = false;
+    if (painting && painting.dirty) {
+      painting.dirty = false;
+      painting.changed(painting.weights);
+    }
+  };
+  renderer.domElement.addEventListener('pointermove', move);
+  renderer.domElement.addEventListener('pointerdown', down);
+  renderer.domElement.addEventListener('pointerup', up);
+  renderer.domElement.addEventListener('pointerleave', () => cursors.forEach((c) => { c.visible = false; }));
+
+  function stopPainting() {
+    if (!painting) return;
+    up();
+    painting = null;
+    stroking = false;
+    cursors.forEach((c) => { c.visible = false; });
+    controls.mouseButtons = { ...usualButtons };
+  }
+
   return {
     // The size box, wheel outlines and axes of a game model (x forward, y up, z right). null removes them.
     guides(data) {
@@ -85,37 +211,68 @@ export function createViewer(container) {
     },
     // Shape meshes live in a box of about +-1 around the origin, so they are never re-centred:
     // a growing preview stays in place and the camera is only set when the key changes.
-    async load(url, { key, flat = true, fit = false } = {}) {
+    // unlit shows the vertex colours exactly (the heat map).
+    async load(url, { key, flat = true, fit = false, unlit = false } = {}) {
       const mine = ++request;
       const gltf = await new GLTFLoader().loadAsync(url);
       if (!alive || mine !== request) return;
+      stopPainting();
       clear();
       model = gltf.scene;
       model.traverse((node) => {
-        if (!node.isMesh || !flat) return;
-        node.geometry.computeVertexNormals();
-        node.material = material;
+        if (!node.isMesh) return;
+        if (unlit) {
+          node.material.dispose();
+          node.material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+        } else if (flat) {
+          node.geometry.computeVertexNormals();
+          node.material = material;
+        }
       });
-      const centre = new THREE.Vector3();
-      let radius = 1.2;
-      if (fit) {
-        const bounds = new THREE.Box3().setFromObject(model);
-        bounds.getCenter(centre);
-        radius = bounds.getSize(new THREE.Vector3()).length() / 2;
-      }
       scene.add(model);
-      if (key !== undefined && key === framed) return;
-      framed = key;
-      const distance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2));
-      // front 3/4 view: shape meshes face +Z, game models face +X; up is +Y
-      camera.position.set(0.7, 0.35, 0.7).normalize().multiplyScalar(distance).add(centre);
-      camera.near = distance / 100;
-      camera.far = distance * 10;
-      camera.updateProjectionMatrix();
-      controls.target.copy(centre);
+      frame(model, key, fit);
+    },
+    // data: { vertices, faces (flat arrays of the half mesh), weights }. brush() -> { mode, radius, strength }.
+    // changed(weights) is called after every stroke. Left button paints, right button turns the view.
+    paint(data, { brush, changed, key }) {
+      request += 1; // a mesh still loading must not replace the one being painted
+      stopPainting();
+      clear();
+      const count = data.vertices.length / 3;
+      const positions = new Float32Array(count * 6);
+      positions.set(data.vertices);
+      for (let i = 0; i < count; i += 1) {
+        positions.set([data.vertices[3 * i], data.vertices[3 * i + 1], -data.vertices[3 * i + 2]], 3 * (count + i));
+      }
+      const indices = new Uint32Array(data.faces.length * 2);
+      indices.set(data.faces);
+      for (let i = 0; i < data.faces.length; i += 3) {
+        indices.set([data.faces[i] + count, data.faces[i + 2] + count, data.faces[i + 1] + count], data.faces.length + i);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(count * 6), 3));
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      geometry.computeVertexNormals();
+      model = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+        vertexColors: true, flatShading: true, roughness: 0.75, metalness: 0.02, side: THREE.DoubleSide }));
+      scene.add(model);
+      painting = { half: data.vertices, weights: Array.from(data.weights), count, geometry, brush, changed, dirty: false };
+      recolour(painting.weights.keys());
+      controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+      frame(model, key, true);
+      return {
+        clear() {
+          if (!painting) return;
+          painting.weights.fill(0);
+          recolour(painting.weights.keys());
+          painting.changed(painting.weights);
+        },
+      };
     },
     wireframe(on) { material.wireframe = on; },
     dispose() {
+      stopPainting();
       alive = false;
       observer.disconnect();
       renderer.setAnimationLoop(null);
@@ -123,6 +280,8 @@ export function createViewer(container) {
       clearGuides();
       controls.dispose();
       material.dispose();
+      cursorGeometry.dispose();
+      cursorMaterial.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();

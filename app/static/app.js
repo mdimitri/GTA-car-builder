@@ -1,12 +1,15 @@
 import { h, api, action, toast, safeLink, when, report } from './util.js';
 import { openEditor } from './editor.js';
 import { modelPage } from './model.js';
+import { startStatus } from './status.js';
 
 const main = document.getElementById('main');
 const IMAGE = /\.(jpe?g|png|webp|bmp|tiff?|gif)$/i;
 let cleanup = [];          // run when the page changes
 let generation = 0;        // lets late async work notice it is stale
 const search = { q: '', next: {}, items: [], picked: new Set(), more: false, skipped: 0 };
+const vary = { steps: null, guidance: null }; // ranges of "Vary"; null uses the Settings values
+const DECODERS = { standard: 'Standard', flashvdm: 'FlashVDM' };
 
 const show = (...children) => main.replaceChildren(...children.flat().filter(Boolean));
 
@@ -43,7 +46,28 @@ function jobStatus(job) {
     job.state === 'queued' && job.error ? h('div', { class: 'warn' }, `${job.error} It will run again.`) : null);
 }
 
-const summary = (job) => `seed ${job.params.seed} · ${job.params.steps} steps · grid ${job.params.octree}`;
+const summary = (job) => `seed ${job.params.seed} · ${job.params.steps} steps · guidance ${job.params.guidance ?? 5}`
+  + ` · grid ${job.params.octree} · ${DECODERS[job.params.decoder || 'standard']}`
+  + (job.params.variation ? ` · variation of #${job.params.variation.of_job}` : '');
+
+function scoreCell(job, refresh) {
+  if (job.state !== 'succeeded') return '';
+  const score = job.score;
+  const run = h('button', { onclick: action(async () => {
+    run.textContent = 'Fitting the camera…';
+    try {
+      await api(`jobs/${job.id}/score`, { method: 'POST', json: {} });
+      await refresh();
+    } finally { run.textContent = score ? 'Score again' : 'Fit camera and score'; }
+  }) }, score ? 'Score again' : 'Fit camera and score');
+  if (!score) return h('div', {}, h('div', { class: 'muted' }, 'not scored yet'), run);
+  return h('div', {},
+    h('div', {}, job.best ? h('span', { class: 'badge state-succeeded' }, 'best') : null, job.best ? ' ' : '', h('b', {}, `score ${score.total}`)),
+    h('div', { class: 'muted' }, `silhouette IoU ${score.iou} · mirror ${score.mirror_mm} mm · wheels ${score.wheel_mm} mm`),
+    h('a', { href: `/api/jobs/${job.id}/overlay.jpg?s=${score.overlay.slice(0, 8)}`, target: '_blank', title: 'The photo with the fitted silhouette' },
+      h('img', { class: 'overlay-thumb', src: `/api/jobs/${job.id}/overlay.jpg?s=${score.overlay.slice(0, 8)}`, alt: 'photo with the fitted silhouette' })),
+    run);
+}
 
 function jobButtons(job, refresh, view) {
   const post = (path, json) => action(async () => { await api(path, { method: 'POST', json }); await refresh(); });
@@ -56,7 +80,16 @@ function jobButtons(job, refresh, view) {
     }) }, 'Make game model') : null,
     ['queued', 'running'].includes(job.state) ? h('button', { onclick: post(`jobs/${job.id}/cancel`) }, 'Cancel') : null,
     ['failed', 'cancelled'].includes(job.state) ? h('button', { onclick: post(`jobs/${job.id}/retry`) }, 'Retry') : null,
-    h('button', { onclick: post('jobs', { cutout_id: job.cutout_id, steps: job.params.steps, octree: job.params.octree, random_seed: true }) }, 'Re-roll seed'),
+    h('button', { onclick: post('jobs', { cutout_id: job.cutout_id, steps: job.params.steps, octree: job.params.octree,
+      guidance: job.params.guidance, decoder: job.params.decoder, random_seed: true }) }, 'Re-roll seed'),
+    h('button', { title: 'New seed, with steps and guidance moved a little', onclick: action(async () => {
+      const json = {};
+      if (vary.steps !== null) json.steps_range = vary.steps;
+      if (vary.guidance !== null) json.guidance_range = vary.guidance;
+      const made = await api(`jobs/${job.id}/vary`, { method: 'POST', json });
+      toast(`Queued job ${made.id}: ${made.params.steps} steps, guidance ${made.params.guidance}.`);
+      await refresh();
+    }) }, 'Vary'),
     h('a', { href: `#/job/${job.id}` }, 'details'),
     h('a', { href: `#/logs?file=jobs/job-${job.id}.log` }, 'log'));
 }
@@ -309,22 +342,33 @@ async function searchPage(params) {
 
 async function vehiclePage(id) {
   const vehicle = await api(`vehicles/${id}`);
-  const { settings, rembg_models: models, octree_choices: octrees } = await api('settings');
+  const { settings, rembg_models: models, octree_choices: octrees, decoder_choices: decoders } = await api('settings');
   const viewer = viewerPanel();
   const jobsBox = h('div', {});
   let known = '';
+  let drawn = '';
+  const stepsRange = h('input', { type: 'number', min: 0, max: 50, value: vary.steps ?? settings.vary_steps });
+  const guidanceRange = h('input', { type: 'number', min: 0, max: 5, step: 0.1, value: vary.guidance ?? settings.vary_guidance });
+  stepsRange.addEventListener('change', () => { vary.steps = Number(stepsRange.value); });
+  guidanceRange.addEventListener('change', () => { vary.guidance = Number(guidanceRange.value); });
 
   async function refreshJobs(jobs) {
     jobs = jobs || (await api(`vehicles/${id}`)).jobs;
-    jobsBox.replaceChildren(jobs.length ? h('table', {},
-      h('tr', {}, ['Job', 'Settings', 'Status', ''].map((t) => h('th', {}, t))),
-      jobs.map((job) => h('tr', {}, h('td', {}, `#${job.id}`), h('td', {}, summary(job)),
-        h('td', {}, jobStatus(job)), h('td', {}, jobButtons(job, () => refreshJobs(), (j) => viewer.view(j))))))
-      : h('p', { class: 'muted' }, 'No shape jobs yet.'));
+    // redraw only on a change, so that pictures do not flicker and buttons stay put
+    const now = JSON.stringify(jobs);
+    if (now !== drawn || jobs.some((j) => j.state === 'running')) {
+      drawn = now;
+      jobsBox.replaceChildren(jobs.length ? h('table', {},
+        h('tr', {}, ['Job', 'Settings', 'Mesh quality (best first)', 'Status', ''].map((t) => h('th', {}, t))),
+        jobs.map((job) => h('tr', {}, h('td', {}, `#${job.id}`), h('td', {}, summary(job)),
+          h('td', {}, scoreCell(job, () => refreshJobs())),
+          h('td', {}, jobStatus(job)), h('td', {}, jobButtons(job, () => refreshJobs(), (j) => viewer.view(j))))))
+        : h('p', { class: 'muted' }, 'No shape jobs yet.'));
+    }
     const live = jobs.find((j) => j.preview);
     if (live) viewer.preview(live);
     const done = jobs.filter((j) => j.state === 'succeeded');
-    const key = done.map((j) => j.id).join();
+    const key = done.map((j) => j.id).sort().join();
     if (key !== known && done.length) viewer.view(done[0]);
     known = key;
   }
@@ -340,6 +384,9 @@ async function vehiclePage(id) {
     const steps = h('input', { type: 'number', value: settings.steps, min: 1, max: 200 });
     const octree = h('select', {}, octrees.map((o) => h('option', { value: o }, o)));
     octree.value = settings.octree;
+    const guidance = h('input', { type: 'number', value: settings.guidance, min: 1, max: 20, step: 0.1 });
+    const decoder = h('select', {}, decoders.map((d) => h('option', { value: d }, DECODERS[d])));
+    decoder.value = settings.decoder;
 
     function drawCutout() {
       if (!current) {
@@ -356,9 +403,11 @@ async function vehiclePage(id) {
         }) }, 'Erase / restore…')),
         editorBox,
         h('div', { class: 'row' }, h('label', {}, 'Seed', seed), h('label', {}, 'Steps', steps), h('label', {}, 'Grid', octree),
+          h('label', {}, 'Guidance', guidance), h('label', {}, 'Volume decoder', decoder),
           h('button', { class: 'primary', onclick: action(async () => {
             const result = await api('jobs', { method: 'POST', json: {
-              cutout_id: current.id, seed: Number(seed.value), steps: Number(steps.value), octree: Number(octree.value) } });
+              cutout_id: current.id, seed: Number(seed.value), steps: Number(steps.value), octree: Number(octree.value),
+              guidance: Number(guidance.value), decoder: decoder.value } });
             toast(result.created ? `Queued job ${result.id}.` : `Job ${result.id} with these settings is already waiting.`);
             await refreshJobs();
           }) }, 'Generate shape')));
@@ -418,7 +467,10 @@ async function vehiclePage(id) {
       }) }, 'Remove vehicle')),
     vehicle.photos.map(photoPanel),
     h('div', { class: 'panel' }, h('h2', {}, 'Add photos'), dropZone({ vehicleId: Number(id), done: () => route() })),
-    h('div', { class: 'panel' }, h('h2', {}, 'Shape jobs'), jobsBox),
+    h('div', { class: 'panel' }, h('h2', {}, 'Shape jobs'),
+      h('div', { class: 'row' }, h('span', { class: 'muted' }, '"Vary" moves'), h('label', {}, 'steps by up to ±', stepsRange),
+        h('label', {}, 'guidance by up to ±', guidanceRange)),
+      jobsBox),
     viewer.panel);
   await refreshJobs(vehicle.jobs);
   poll(() => refreshJobs());
@@ -493,6 +545,11 @@ async function settingsPage() {
     steps: number(s.steps),
     octree: select(data.octree_choices, s.octree),
     seed: number(s.seed),
+    guidance: number(s.guidance, { step: 0.1, min: 1, max: 20 }),
+    decoder: select(data.decoder_choices, s.decoder),
+    vary_steps: number(s.vary_steps, { min: 0, max: 50 }),
+    vary_guidance: number(s.vary_guidance, { step: 0.1, min: 0, max: 5 }),
+    vary_build: number(s.vary_build, { step: 0.05, min: 0, max: 0.5 }),
     rembg_model: select(data.rembg_models, s.rembg_model),
     vram_cap: number(s.vram_cap, { step: 0.01, min: 0.5, max: 1 }),
     job_timeout_minutes: number(s.job_timeout_minutes),
@@ -514,6 +571,9 @@ async function settingsPage() {
   const rows = [
     ['Port (after restart)', f.port], ['Data folder (after restart)', f.data_folder],
     ['Steps', f.steps], ['Mesh grid (octree)', f.octree], ['Seed', f.seed],
+    ['Guidance scale', f.guidance], ['Volume decoder', f.decoder],
+    ['"Vary": steps by up to ±', f.vary_steps], ['"Vary": guidance by up to ±', f.vary_guidance],
+    ['"Build variation": settings by up to ± (share)', f.vary_build],
     ['Background removal model', f.rembg_model], ['VRAM cap (share of GPU memory)', f.vram_cap],
     ['Job time limit (minutes)', f.job_timeout_minutes],
     ['Live shape previews', f.previews],
@@ -529,6 +589,8 @@ async function settingsPage() {
       const saved = await api('settings', { method: 'PUT', json: {
         port: Number(f.port.value), data_folder: f.data_folder.value, steps: Number(f.steps.value),
         octree: Number(f.octree.value), seed: Number(f.seed.value), rembg_model: f.rembg_model.value,
+        guidance: Number(f.guidance.value), decoder: f.decoder.value, vary_steps: Number(f.vary_steps.value),
+        vary_guidance: Number(f.vary_guidance.value), vary_build: Number(f.vary_build.value),
         vram_cap: Number(f.vram_cap.value), job_timeout_minutes: Number(f.job_timeout_minutes.value),
         sources: { commons: f.commons.checked, openverse: f.openverse.checked },
         api_keys: { openverse_token: f.openverse_token.value }, contact: f.contact.value, previews: f.previews.checked, export_folder: f.export_folder.value,
@@ -611,4 +673,5 @@ window.addEventListener('hashchange', route);
 api('health').then((info) => {
   if (info.engine === 'fake') document.getElementById('engine').textContent = 'test engine: meshes are boxes';
 }).catch(() => {});
+startStatus();
 route();
