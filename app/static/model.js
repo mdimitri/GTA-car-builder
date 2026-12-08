@@ -489,13 +489,14 @@ export async function modelPage(id, { show, onCleanup, current }) {
     list.addEventListener('change', () => parts.select(Number(list.value)));
     let shown = '';
     let painted = '';
+    const coloured = h('input', { type: 'checkbox', checked: true });
     const update = () => {
       const { shapes, selected, corner, busy, problems } = parts.state();
       on3d.set({ shapes, selected, corner, busy });
-      const now = JSON.stringify(shapes);
+      const now = JSON.stringify([shapes, coloured.checked]);
       if (now !== painted) {
         painted = now;
-        viewer.elements(elementsOf({ shapes }), model.info.views);
+        viewer.elements(elementsOf({ shapes }, coloured.checked), model.info.views);
       }
       const text = JSON.stringify([selected, busy, problems, shapes.map((s2) => [s2.kind, s2.view, s2.source, s2.confidence])]);
       if (text === shown) return; // not on every move of a point: that would eat clicks
@@ -517,6 +518,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         h('button', { class: 'small', onclick: () => parts.remove() }, 'Remove')].filter(Boolean) : []));
     };
 
+    coloured.addEventListener('change', () => update());
     const snap = h('input', { type: 'checkbox', checked: true });
     snap.addEventListener('change', () => on3d.snap(snap.checked));
     const rebuild = h('button', { class: 'primary' }, 'Rebuild with these parts');
@@ -537,7 +539,8 @@ export async function modelPage(id, { show, onCleanup, current }) {
         h('button', { class: 'primary', onclick: action(parts.findParts) }, 'Find parts automatically'),
         h('button', { onclick: parts.undo }, 'Undo'), h('button', { onclick: parts.redo }, 'Redo')),
       summary,
-      h('div', { class: 'row' }, h('label', {}, 'Part', list), h('label', {}, snap, 'snap to the corners of the mesh')),
+      h('div', { class: 'row' }, h('label', {}, 'Part', list), h('label', {}, snap, 'snap to the corners of the mesh'),
+        h('label', {}, coloured, 'a colour for each kind of part')),
       chosen,
       h('ul', { class: 'muted' },
         h('li', {}, 'Click a part on the car (or choose it above), then drag a white point; drag inside it to move all of it.'),

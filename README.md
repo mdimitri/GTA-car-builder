@@ -99,6 +99,11 @@ Handles, mirrors, wipers and the exhaust are built as small clean shapes (they c
 Every part of a build is tagged in the file for the game to use if it wants to; see
 [docs/CAR_PARTS.md](docs/CAR_PARTS.md). The 3D surface **part colours** shows the tags.
 
+After a build, **Find and correct parts on this model** (under Build and export) shows the parts on the low-poly car:
+click one, drag its points or all of it, double-click an edge for a new point, Delete removes, Ctrl+Z undoes. Points
+snap to corners of the mesh (Alt places freely). **Rebuild with these parts** cuts them into the model. Parts are
+looked for on the detailed mesh and the photo, which show much more than the low-poly one.
+
 ## Status bar
 
 The bar at the bottom shows whether the shape model is loaded and a progress bar for everything running (model

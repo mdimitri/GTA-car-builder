@@ -64,6 +64,7 @@ progress { width: 120px; }
 .stage .shape.proposed { stroke-dasharray: 8 4; }
 .part-legend { flex-wrap: wrap; font-size: .85em; }
 .part-legend[hidden] { display: none; }
+.split.correcting select { max-width: 100%; }
 @media (min-width: 900px) { .split.correcting { grid-template-columns: minmax(300px, 380px) 1fr; } }
 .stage .shape.proposed.typical { stroke-dasharray: 2 4; fill-opacity: .12; }
 .stage .shape[fill="none"] { stroke-width: 4; pointer-events: stroke; }

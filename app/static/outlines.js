@@ -76,10 +76,11 @@ const ORDER = ['skirt', 'arch_trim', 'bumper', 'trim', 'window_trim', 'door_line
   'handle', 'mirror', 'wiper', 'exhaust']; // later wins
 
 // { side: [{ colour, points }], front, rear } for the 3D viewer; a door line becomes thin strips.
-export function elementsOf(spec) {
+// distinct: every kind in its outline colour, to tell the parts apart; else in the colours of the built model
+export function elementsOf(spec, distinct = false) {
   const out = { side: [], front: [], rear: [] };
   [...spec.shapes].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)).forEach((shape) => {
-    const colour = shape.kind === 'lamp' ? LAMPS[shape.view] : BUILT[shape.kind];
+    const colour = distinct ? KINDS[shape.kind][1] : (shape.kind === 'lamp' ? LAMPS[shape.view] : BUILT[shape.kind]);
     if (shape.kind !== 'door_line') { out[shape.view].push({ colour, points: shape.points }); return; }
     shape.points.slice(1).forEach(([bu, bv], i) => {
       const [au, av] = shape.points[i];
