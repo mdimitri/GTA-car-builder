@@ -486,6 +486,36 @@ class FeatureApiTests(AppCase):
         reset = self.send("PUT", url + "/settings", {"reset_build": True})
         self.assertEqual(reset["build_values"], reset["build_defaults"])
 
+    def test_what_the_newest_build_does_not_include(self):
+        job_id = self.queue(self.cutout_id())["id"]
+        self.wait(job_id)
+        dims = {"length": 4.0, "width": 1.6, "height": 1.4, "wheel_radius": 0.3, "wheel_width": 0.2}
+        url = f"/api/models/{self.send('POST', '/api/models', {'job_id': job_id, 'dims': dims})['id']}"
+        changes = lambda: self.send("GET", url + "/changes")["changes"]
+        self.assertEqual(changes(), [])  # never built: nothing to rebuild
+        self.send("POST", url + "/build", {})
+        self.assertEqual(changes(), [])
+        self.send("POST", url + "/build", {"variation": {"amount": 0.2, "seed": 3}})
+        self.assertEqual(changes(), [])  # a variation's own values are not a change of the sliders
+
+        window = {"kind": "window", "view": "side", "points": [[-0.3, 0.9], [0.3, 0.9], [0.2, 1.2]]}
+        self.send("PUT", url + "/spec", {"schema": 1, "shapes": [window]})
+        paint = self.client.get(url + "/paintmesh").json()
+        count = len(paint["vertices"]) // 3
+        self.send("PUT", url + "/weights", {"half": paint["half"], "weights": [1] * count})
+        self.send("PUT", url + "/settings", {"build": {"target": 2000}, "colours": {"paint": "#102030"}})
+        wheels = self.send("GET", url)["wheels"]
+        saved = self.send("PUT", url + "/wheels", {"cut_depth": wheels["cut_depth"] + 0.01})
+        self.assertEqual(saved["changes"], ["wheels", "parts", "painted detail", "build settings", "colours"])
+        self.send("POST", url + "/build", {})
+        self.assertEqual(changes(), [])
+        self.send("PUT", url + "/weights", {"half": paint["half"], "weights": [0] * count})
+        self.assertEqual(changes(), ["painted detail"])
+        self.send("POST", url + "/build", {})
+        self.assertEqual(changes(), [])
+        self.send("PUT", url + "/align", {"turn": 90})
+        self.assertIn("size or orientation", changes())
+
 
 class DeleteTests(AppCase):
     def finished_job(self):

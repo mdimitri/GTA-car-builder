@@ -1,4 +1,4 @@
-import { h, api, action, toast, safeLink, when, report, help, field, stepsNav, viewerTools, erase } from './util.js';
+import { h, api, action, toast, safeLink, when, report, help, field, workflowNav, guide, viewerTools, erase } from './util.js';
 import { openEditor } from './editor.js';
 import { modelPage } from './model.js';
 import { startStatus } from './status.js';
@@ -70,10 +70,11 @@ function scoreCell(job, refresh) {
     h('div', { class: 'row' }, run, h('a', { href: `#/align/${job.id}`, title: 'Rotate the mesh and set the field of view over the see-through photo' }, 'Align by hand…')));
 }
 
-function jobButtons(job, refresh, view, existing = null) {
+// main: this is the mesh the page recommends going on with, so its button is the highlighted one.
+function jobButtons(job, refresh, view, existing = null, main = true) {
   const post = (path, json) => action(async () => { await api(path, { method: 'POST', json }); await refresh(); });
   return h('div', { class: 'row actions' },
-    job.state === 'succeeded' ? h('button', { class: 'primary', onclick: action(async () => {
+    job.state === 'succeeded' ? h('button', { class: main ? 'primary' : '', onclick: action(async () => {
       if (!existing) toast('Preparing the mesh; this takes about 20 seconds the first time.');
       const model = existing || await api('models', { method: 'POST', json: { job_id: job.id } });
       location.hash = `#/model/${model.id}`;
@@ -260,7 +261,7 @@ async function homePage() {
       h('h2', {}, 'Or find free photos ', help('Wikimedia Commons and Openverse, free licences only.')),
       h('div', { class: 'row' }, query, h('button', { class: 'primary' }, 'Search'))));
   show(
-    h('p', { class: 'intro' }, 'Photo → cutout → 3D shape → size, outlines and detail → low-poly game model.'),
+    h('p', { class: 'intro' }, 'Six steps: photo and cutout → shape → size and wheels → mark parts → build and refine → colours and export.'),
     vehicles.length ? h('h1', {}, 'Vehicles') : null,
     vehicles.length ? h('div', { class: 'grid' }, vehicles.map((v) => h('a', { class: 'tile', href: `#/vehicle/${v.id}` },
       v.cover ? h('img', { src: `/api/photos/${v.cover}/image?kind=thumb`, alt: '' }) : h('img', { alt: '' }),
@@ -375,7 +376,7 @@ const TIPS = {
 };
 const chosenTab = new Map(); // vehicle id -> the tab last looked at
 
-async function vehiclePage(id) {
+async function vehiclePage(id, params) {
   const vehicle = await api(`vehicles/${id}`);
   const { settings, rembg_models: models, octree_choices: octrees, decoder_choices: decoders } = await api('settings');
   let gameModels = await api(`vehicles/${id}/models`);
@@ -385,10 +386,14 @@ async function vehiclePage(id) {
   const body = h('div', {});
   const cutouts = new Map(vehicle.photos.map((p) => [p.id, p.cutouts[0] || null]));
   let jobs = vehicle.jobs;
-  let tab = chosenTab.get(id) || (jobs.length ? 'shape' : 'photos');
+  const wanted = ['photos', 'shape'].includes(params.get('step')) ? params.get('step') : null;
+  let tab = wanted || chosenTab.get(id) || (jobs.length ? 'shape' : 'photos');
   let source = null; // the photo a new shape is made from
   let known = '';
   let drawn = '';
+  let guided = '';
+  let generate = null; // the "Generate shape" button
+  const guideBox = h('div', {});
 
   // the generation fields keep their values while the tabs are switched
   const seed = h('input', { type: 'number', value: settings.seed, min: 0, max: 4294967295 });
@@ -405,8 +410,8 @@ async function vehiclePage(id) {
 
   const done = () => jobs.filter((j) => j.state === 'succeeded');
 
-  async function openModel() {
-    if (gameModels.length) { location.hash = `#/model/${gameModels[0].id}`; return; }
+  async function openModel(step) {
+    if (gameModels.length) { location.hash = `#/model/${gameModels[0].id}${step ? `?step=${step}` : ''}`; return; }
     const best = done()[0];
     if (!best) { toast('Generate a shape first; the game model is made from a finished mesh.'); return; }
     toast('Preparing the best mesh; this takes about 20 seconds.');
@@ -415,20 +420,40 @@ async function vehiclePage(id) {
   }
 
   function drawSteps() {
-    stepBar.replaceChildren(stepsNav([
-      { key: 'photos', label: 'Photo and cutout', note: `${vehicle.photos.length} photo(s)`, done: [...cutouts.values()].some(Boolean) },
-      { key: 'shape', label: 'Shape', note: `${done().length} finished mesh(es)`, done: done().length > 0 },
-      { key: 'model', label: 'Game model', note: gameModels.length ? 'open it' : (done().length ? 'make it from the best mesh' : 'needs a mesh'),
-        done: gameModels.length > 0, disabled: !gameModels.length && !done().length },
-    ], tab, action(async (key) => {
-      if (key === 'model') await openModel();
-      else go(key);
+    const later = (note) => ({ note: gameModels.length ? note : 'needs a game model', disabled: !gameModels.length });
+    stepBar.replaceChildren(workflowNav({
+      photos: { note: `${vehicle.photos.length} photo(s)`, done: [...cutouts.values()].some(Boolean) },
+      shape: { note: `${done().length} finished mesh(es)`, done: done().length > 0 },
+      size: { note: gameModels.length ? 'open the game model' : (done().length ? 'starts from the best mesh' : 'needs a mesh'),
+        disabled: !gameModels.length && !done().length },
+      parts: later('optional'),
+      build: later('open'),
+      export: later('open'),
+    }, tab, action(async (key) => {
+      if (key === 'photos' || key === 'shape') go(key);
+      else await openModel(key);
     })));
+  }
+
+  function drawGuide() {
+    guideBox.replaceChildren(guide(tab, tab === 'photos' ? {
+      purpose: 'The shape is made from one photo with the background removed. A front three-quarter view with the whole car visible works best.',
+      next: [...cutouts.values()].some(Boolean) ? 'Check the cutout (fix leftovers with Erase / restore), then press "Next: make the shape".'
+        : 'Add a photo if there is none, then press "Remove the background".',
+      done: 'a cutout shows the whole car and nothing else.',
+    } : {
+      purpose: 'A 3D mesh is generated from the cutout. It is the detailed source that the low-poly car is made from.',
+      next: done().length ? 'Look at the finished meshes (best score first) and press "Make game model" on the one you like. Not convinced: Re-roll seed or Vary.'
+        : (jobs.some((j) => ['queued', 'running'].includes(j.state)) ? 'Wait for the running job; the bar at the bottom shows its progress.'
+          : 'Press "Generate shape".'),
+      done: 'one mesh looks right. Score again and Align by hand are optional; a good camera fit helps finding parts and colours later.',
+    }));
   }
 
   function go(key) {
     tab = key;
     chosenTab.set(id, key);
+    history.replaceState(null, '', `#/vehicle/${id}?step=${key}`);
     render();
     window.scrollTo(0, 0);
   }
@@ -447,7 +472,7 @@ async function vehiclePage(id) {
         box.replaceChildren(h('p', { class: 'muted' }, 'Removing the background…'));
         try {
           cutouts.set(photo.id, await api(`photos/${photo.id}/cutout`, { method: 'POST', json: { rembg_model: model.value, fill_holes: fill.checked } }));
-        } finally { drawCutout(); drawSteps(); }
+        } finally { drawCutout(); drawSteps(); drawGuide(); }
       }) }, current ? 'Cut out again' : 'Remove the background');
       box.replaceChildren(...[
         h('h2', {}, 'Cutout'),
@@ -519,9 +544,7 @@ async function vehiclePage(id) {
       dropZone({ vehicleId: Number(id), done: () => route() }),
       h('p', {}, h('a', { href: `#/search?q=${encodeURIComponent(vehicle.name)}` }, 'Search for free photos of this car')));
     add.open = !vehicle.photos.length;
-    body.replaceChildren(
-      h('p', { class: 'intro' }, 'Cut the car out of one photo. A front three-quarter view with the whole car visible works best.'),
-      ...vehicle.photos.map(photoPanel), add);
+    body.replaceChildren(...vehicle.photos.map(photoPanel), add);
   }
 
   // ------------------------------------------------ shapes
@@ -549,7 +572,7 @@ async function vehiclePage(id) {
         field('Mesh grid', octree, TIPS.grid),
         field('Volume decoder', decoder, TIPS.decoder)),
       h('div', { class: 'row actions' },
-        h('button', { class: 'primary big', onclick: action(async () => {
+        generate = h('button', { class: `big${done().length ? '' : ' primary'}`, onclick: action(async () => {
           const result = await api('jobs', { method: 'POST', json: {
             cutout_id: cutouts.get(source).id, seed: Number(seed.value), steps: Number(steps.value),
             octree: Number(octree.value), guidance: Number(guidance.value), decoder: decoder.value } });
@@ -562,6 +585,9 @@ async function vehiclePage(id) {
       h('p', { class: 'muted' }, 'VRAM cap, time limit and live previews are in ', h('a', { href: '#/settings' }, 'Settings'), '.'));
   }
 
+  // the mesh to go on with: the one that has a game model, else the best finished one
+  const mainJob = () => done().find((j) => gameModels.some((m) => m.job_id === j.id)) || done()[0];
+
   function jobCard(job) {
     const existing = gameModels.find((m) => m.job_id === job.id);
     return h('div', { class: `card${viewer.shown === job.id ? ' chosen' : ''}` },
@@ -572,7 +598,7 @@ async function vehiclePage(id) {
       h('div', { class: 'muted' }, summary(job)),
       jobStatus(job),
       scoreCell(job, () => refreshJobs()),
-      jobButtons(job, () => refreshJobs(), (j) => { viewer.view(j); drawn = ''; refreshJobs(jobs); }, existing));
+      jobButtons(job, () => refreshJobs(), (j) => { viewer.view(j); drawn = ''; refreshJobs(jobs); }, existing, job.id === mainJob()?.id));
   }
 
   async function refreshJobs(given) {
@@ -580,8 +606,13 @@ async function vehiclePage(id) {
     const finished = done();
     const key = finished.map((j) => j.id).sort().join();
     if (key !== known && finished.length) viewer.view(finished[0]);
-    if (key !== known) drawSteps();
+    if (key !== known) {
+      drawSteps();
+      generate?.classList.toggle('primary', !finished.length);
+    }
     known = key;
+    const state = jobs.map((j) => `${j.id}${j.state}`).join();
+    if (state !== guided) { guided = state; drawGuide(); }
     // redraw only on a change, so that pictures do not flicker and buttons stay put
     const now = JSON.stringify([jobs, viewer.shown]);
     if (now !== drawn || jobs.some((j) => j.state === 'running')) {
@@ -608,6 +639,7 @@ async function vehiclePage(id) {
 
   function render() {
     drawSteps();
+    drawGuide();
     if (tab === 'photos') photosTab();
     else shapeTab();
   }
@@ -622,7 +654,7 @@ async function vehiclePage(id) {
       h('button', { class: 'quiet danger push', onclick: action(async () => {
         if (await erase(`vehicles/${id}`, `Delete "${vehicle.name}" with all its photos, meshes, game models and builds?`)) location.hash = '#/';
       }) }, 'Delete vehicle')),
-    stepBar, body);
+    stepBar, guideBox, body);
   render();
   await refreshJobs(vehicle.jobs);
   poll(async () => {
@@ -823,12 +855,13 @@ async function route() {
   const pages = {
     '': homePage,
     search: () => searchPage(new URLSearchParams(query)),
-    vehicle: () => vehiclePage(Number(id)),
+    vehicle: () => vehiclePage(Number(id), new URLSearchParams(query)),
     jobs: jobsPage,
     job: () => jobPage(Number(id)),
     model: () => {
       const mine = generation;
-      return modelPage(Number(id), { show, onCleanup: (fn) => cleanup.push(fn), current: () => mine === generation });
+      return modelPage(Number(id), { show, onCleanup: (fn) => cleanup.push(fn), current: () => mine === generation,
+        step: new URLSearchParams(query).get('step') });
     },
     align: async () => {
       const mine = generation;

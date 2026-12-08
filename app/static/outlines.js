@@ -141,6 +141,7 @@ export function outlineEditor(model, onSaved) {
   const notes = h('div', {});
   const versions = h('select', {});
   const found = h('div', {});     // what finding parts proposed and what is left to check
+  let finder = null;              // the "Find parts automatically" button
   const chosen = h('div', {});    // about the selected shape
   let problems = [];
   let busy = false;
@@ -382,6 +383,7 @@ export function outlineEditor(model, onSaved) {
   const path = (points, closed) => points.map(([u, v], i) => `${i ? 'L' : 'M'}${u} ${-v}`).join('') + (closed ? 'Z' : '');
 
   function draw() {
+    finder?.classList.toggle('primary', !spec.shapes.length); // the next thing to do only while there is nothing
     if (!canvas) return;
     const px = canvas.pixel();
     const items = [];
@@ -753,9 +755,10 @@ export function outlineEditor(model, onSaved) {
 
   listVersions(model.spec_versions);
   showNotes(model.spec_warnings);
+  finder = h('button', { class: spec.shapes.length ? '' : 'primary', onclick: action(findParts) }, 'Find parts automatically');
   root.append(
     h('div', { class: 'row actions' },
-      h('button', { class: 'primary', onclick: action(findParts) }, 'Find parts automatically'),
+      finder,
       help('Proposes windows, lamps, indicators, plates, grille, bumpers, skirts, door lines, handles, mirrors, wipers and exhaust from the mesh and the photo. What you have drawn or accepted is never changed. Check every proposal: small parts and anything the photo does not show are guesses.')),
     tuningPanel(false),
     found,
@@ -778,7 +781,7 @@ export function outlineEditor(model, onSaved) {
     h('div', { class: 'row' },
       h('button', { onclick: () => step(undo, redo) }, 'Undo'), h('button', { onclick: () => step(redo, undo) }, 'Redo'),
       h('button', { onclick: remove }, 'Delete selected'), versions, status),
-    h('div', { class: 'muted' }, 'The 3D view below shows the elements on the car in the colours of the built model.'),
+    h('div', { class: 'muted' }, 'Saved by itself. The 3D view below shows the elements on the car in the colours of the built model.'),
     notes);
   bars();
   open();

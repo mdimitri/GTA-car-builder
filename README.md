@@ -13,8 +13,24 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
 
 ## Use
 
-A vehicle page has three numbered steps (photo and cutout, shape, game model) and a game model has four (size and
-wheels, outlines, build and export). A tick marks a step that has something in it. Hover a **?** for what
+One workflow of six steps runs across the top of every vehicle and game model page. Each step says what it is for,
+what to do now and when it is done; the highlighted button is the next thing to press.
+
+| step | where | |
+|---|---|---|
+| 1 Photo and cutout | vehicle page | needed |
+| 2 Shape | vehicle page | needed |
+| 3 Size and wheels | game model | check it |
+| 4 Mark parts | game model | optional, without parts the car is all paint |
+| 5 Build and refine | game model | one build needed; refining is optional and repeatable |
+| 6 Colours and export | game model | colours optional |
+
+Steps 5 and 6 have one build button, **Build** or **Rebuild low-poly model**, with a line saying what changed since
+the newest build (size or orientation, wheels, parts, painted detail, build settings, colours). Rebuild whenever it
+lists something. Step 5 has three views: **Check the result**, **Fix parts on the car** (also where segmenting is) and
+**Paint detail**. The loop is: check, fix parts or paint, rebuild, check again.
+
+Hover a **?** for what
 a control does. The 3D views have buttons for the 3/4, front, side, rear and top view and can show shading, shading with the triangle edges, or wireframe.
 To check a mesh, **Surface** swaps its look for clay, glossy paint, zebra reflection stripes, a checker of equal
 squares, direction colours, or an inside-out check (back sides red); **flat facets** shows each triangle flat.
@@ -33,7 +49,7 @@ can send it circling. The choices hold for every 3D view until the page is reloa
    range you set. Finished meshes of a photo are scored and listed best first (see *Ranking* below).
 4. While it runs, coarse previews of the shape appear in the 3D view. Afterwards look at the mesh, download the GLB,
    read the run manifest. **Job history** lists every job.
-5. **Make game model** on a finished job:
+5. **Make game model** on a finished job (steps 3 to 6):
    - **Size and wheels**: type length, width, height and wheel size. The orientation and
      the photographed half are found from the camera of your photo; if the side view still shows the car wrongly,
      use **Turn the mesh** or **Detect orientation**. Proportions are kept by default (only the length is matched).
@@ -41,22 +57,22 @@ can send it circling. The choices hold for every 3D view until the page is reloa
      the build puts its clean game wheels: drag them sideways, up or down, and drag the square for the radius; front
      and rear are separate. The dashed line and the red areas in 3D show what is cut off the body; its size, depth
      and whether everything below the hubs goes too are adjustable. The photographed half is mirrored to make the other one.
-   - **Outlines**: **Find parts automatically** proposes them (see *Finding parts* below), or draw windows, screens,
+   - **Mark parts**: **Find parts automatically** proposes them (see *Finding parts* below), or draw windows, screens,
      lamps, indicators, plates, bumpers, skirts, grille, dark trim, wheel arch trim, window strips, door lines, handles, mirrors, wipers and exhaust on
      side, front and rear views with a metre grid. **Add** puts ready-made windows,
      lamps, indicators, plates and bumpers on the car to drag and resize, and the 3D view below shows them on it. Points snap to creases of the mesh (radius slider; hold Alt to place freely). Saved by
      itself; undo, redo and earlier versions are there.
-   - **Detail brush** (in Build and export, **Paint detail**): paint "more detail" or "less detail" on the mesh; both
-     sides are painted together. **Rebuild low-poly model** is right there, so painting, rebuilding and checking repeat
+   - **Paint detail** (in Build and refine): paint "more detail" or "less detail" on the mesh; both
+     sides are painted together. **Rebuild low-poly model** stays above, so painting, rebuilding and checking repeat
      without leaving. **Surface: error heat map** under the 3D view colours the mesh by how far the newest build strays
      from the detailed one, and **Paint where the error is high** paints the worst places, to be corrected by hand.
      With **Flat underside** (on by default, in the build settings) everything under the car is pressed flat and gets
      as few triangles as possible.
-   - **Build and export**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
+   - **Build and refine**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
      pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, limits on the longest triangle edge and sharpest corner (off at 0), shading,
      denoising (10 % by default) and panel flattening (off by default) each also takes an exact number, and all are saved per model. **Build variation** builds
      again with slightly changed settings; every build is kept and compared in a table. An error heat map shows the
-     distance to the prepared mesh in mm. **Take colours from the photo** suggests paint, roof and trim colour. **Export** writes `<name>/<name>.glb`, a preview, a
+     distance to the prepared mesh in mm. In **Colours and export**, **Take colours from the photo** suggests paint, roof and trim colour. **Export** writes `<name>/<name>.glb`, a preview, a
      provenance file, `index.json` and `CREDITS.md` into the export folder (default `data/exports`). The app refuses
      to write anywhere inside `D:\GTA`.
 
@@ -104,12 +120,12 @@ Mirrors are off unless **Add door mirrors** is ticked under *Build settings*.
 Every part of a build is tagged in the file for the game to use if it wants to; see
 [docs/CAR_PARTS.md](docs/CAR_PARTS.md). The 3D surface **part colours** shows the tags.
 
-After a build, **Find and correct parts on this model** (under Build and export) shows the parts on the low-poly car:
+After a build, **Fix parts on the car** (in Build and refine) shows the parts on the low-poly car:
 click one, drag its points or all of it, double-click an edge for a new point, Delete removes, Ctrl+Z undoes. Points
 snap to corners of the mesh (Alt places freely). The pink squares stretch a part; the triangles inside an outline are
 the ones the rebuild gives it. The chosen part's triangles of the current build are edged in pink; while you change it,
 newly taken ones turn green and given-up ones red (counted by their middle; the rebuild cuts exactly along the
-outline). **Rebuild with these parts** cuts them into the model. What should be where is looked
+outline). **Rebuild low-poly model** cuts them into the model. What should be where is looked
 for on the detailed mesh and the photo, which show much more than the low-poly one.
 
 **Parts of several elements.** A headlight or tail lamp made of several pieces can be several elements acting as one:

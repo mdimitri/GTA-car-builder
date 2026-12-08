@@ -185,6 +185,49 @@ def register(app, db, store, data, state, need, scorer):
                 return None, True
             return stored_weights["w"], False
 
+    def changes_since_build(model_id):
+        """What the newest build does not include yet, so the page can say when to rebuild. [] if never built."""
+        rows = db.query("SELECT * FROM build WHERE model_id=? ORDER BY id DESC LIMIT 1", (model_id,))
+        if not rows:
+            return []
+        model = need("model", model_id)
+        used, options = rows[0].get("manifest") or {}, rows[0]["options"]
+        out = []
+        half = folder_of(model_id) / "half.npz"
+        if used.get("prepared_half_sha256") and half.exists() and used["prepared_half_sha256"] != half_sha(model_id):
+            out.append("size or orientation")
+        if used.get("wheels") and shapes3d.complete(used["wheels"]) != shapes3d.complete(model["wheels"]):
+            out.append("wheels")
+
+        def outline(spec):  # accepting a proposal changes where it came from, not what is built
+            return [(s["kind"], s["view"], s.get("group"), s["points"]) for s in spec["shapes"]]
+
+        if used.get("spec") and outline(used["spec"]) != outline(latest_spec(model_id)["data"]):
+            out.append("parts")
+        weights = painted(model_id)[0] if half.exists() else None
+        then = used.get("painted_weights_sha256")
+        if weights is not None and np.any(weights):
+            same = then == hashlib.sha256(weights.tobytes()).hexdigest()
+        else:  # nothing painted, or everything erased again
+            with np.load(half) as stored_half:
+                blank = np.zeros(len(stored_half["v"]), np.float32)
+            same = then in (None, hashlib.sha256(blank.tobytes()).hexdigest())
+        if not same:
+            out.append("painted detail")
+        # a variation moved some values by itself; compare with what the sliders said then
+        moved = (used.get("variation") or {}).get("changed") or {}
+        now = build_values(model)
+        if any(name in options and abs(float(moved.get(name, [options[name]])[0]) - float(now[name])) > 1e-9
+               for name in now):
+            out.append("build settings")
+        profile, chosen = state["settings"]["profile"], saved_settings(model)["colours"]
+        wanted = {"paint": colour(chosen.get("paint") or profile["paint"]),
+                  "roof": colour(chosen["roof"]) if chosen.get("roof") else None,
+                  "trim_colour": colour(chosen["trim"]) if chosen.get("trim") else None}
+        if any(name in options and options[name] != value for name, value in wanted.items()):
+            out.append("colours")
+        return out
+
     def model_view(model_id):
         model = need("model", model_id)
         spec = latest_spec(model_id)
@@ -207,6 +250,7 @@ def register(app, db, store, data, state, need, scorer):
         weights, stale = painted(model_id)
         model["painted_vertices"] = 0 if weights is None else int(np.count_nonzero(weights))
         model["painting_outdated"] = stale
+        model["changes"] = changes_since_build(model_id)
         job = db.get("job", model["job_id"])
         model["score"] = job["score"]
         return model
@@ -237,6 +281,11 @@ def register(app, db, store, data, state, need, scorer):
     @app.get("/api/models/{model_id}")
     def get_model(model_id: int):
         return model_view(model_id)
+
+    @app.get("/api/models/{model_id}/changes")
+    def get_changes(model_id: int):
+        need("model", model_id)
+        return {"changes": changes_since_build(model_id)}
 
     @app.put("/api/models/{model_id}/align")
     @exclusive

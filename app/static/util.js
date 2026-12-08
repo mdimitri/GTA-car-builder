@@ -113,6 +113,22 @@ export const stepsNav = (items, current, pick) => h('nav', { class: 'steps', 'ar
 }, h('span', { class: 'step-number' }, item.done ? '✓' : String(i + 1)),
 h('span', {}, h('b', {}, item.label), item.note ? h('small', {}, item.note) : null))));
 
+// The one workflow from photo to game model. The first two steps are on the vehicle page, the rest on the game model's.
+export const WORKFLOW = [['photos', 'Photo and cutout'], ['shape', 'Shape'], ['size', 'Size and wheels'], ['parts', 'Mark parts'],
+  ['build', 'Build and refine'], ['export', 'Colours and export']];
+export const workflowNav = (state, current, pick) => stepsNav(
+  WORKFLOW.map(([key, label]) => ({ key, label, ...state[key] })), current, pick);
+
+// What the current step is for, what to do next and when it is done.
+export function guide(key, { purpose, next, done, optional }) {
+  const number = WORKFLOW.findIndex(([name]) => name === key);
+  const row = (label, text) => (text ? [h('dt', {}, label), h('dd', {}, text)] : null);
+  return h('section', { class: 'guide' },
+    h('h2', {}, `Step ${number + 1} of ${WORKFLOW.length}: ${WORKFLOW[number][1]}`,
+      optional ? h('span', { class: 'badge' }, 'optional') : null),
+    h('dl', {}, row('What for', purpose), row('Do now', next), row('Done when', done)));
+}
+
 // How the 3D views draw; kept while the app is open, so every page shows meshes the same way.
 const drawing = { show: 'shaded', look: 'original', facets: false, light: { on: false, direction: 45, height: 35, power: 1, spin: false },
   game: { hour: 13, colour: '', blink: 'off', plates: true } };

@@ -1,5 +1,5 @@
-// The game model page: size and wheels, outlines, then build and export with the detail brush.
-import { h, api, action, toast, when, help, field, stepsNav, viewerTools, erase } from './util.js';
+// The game model page, steps 3 to 6: size and wheels, mark parts, build and refine, colours and export.
+import { h, api, action, toast, when, help, field, workflowNav, guide, viewerTools, erase } from './util.js';
 import { s, stage } from './draw.js';
 import { outlineEditor, elementsOf } from './outlines.js';
 
@@ -31,19 +31,30 @@ const WHEEL_TIPS = {
 };
 // the colour stops of the heat map, as in app/lowpoly/error.py
 const HEAT = 'linear-gradient(to right, rgb(44,82,190), rgb(30,170,200), rgb(80,190,80), rgb(240,210,50), rgb(210,40,40))';
+const STEPS = ['size', 'parts', 'build', 'export'];
+// what one can do to a build in "Build and refine"
+const WORK = [['check', 'Check the result', 'Look at the newest build and its error heat map, change build settings and compare builds.'],
+  ['parts', 'Fix parts on the car', 'Move windows, lamps and other parts on the low-poly car, or segment it and find them again.'],
+  ['paint', 'Paint detail', 'Paint where the next build should spend more or fewer triangles.']];
+const lastStep = new Map(); // model id -> the step last looked at
 
-export async function modelPage(id, { show, onCleanup, current }) {
+export async function modelPage(id, { show, onCleanup, current, step }) {
   let model = await api(`models/${id}`);
   const { settings } = await api('settings');
   if (!current()) return;
   model.stamp = Date.now();
-  let tab = 'size';
+  // open where the work is: the step asked for or last seen, else as far as this model has come
+  let tab = STEPS.includes(step) ? step : (lastStep.get(id) || (model.builds.length ? 'build' : (model.spec.shapes.length ? 'parts' : 'size')));
   let editor = null;
   let viewer = null;
   let shownUrl = '';
-  let brushing = false; // painting detail on the prepared mesh, in the build step
-  let brushRound = 0;   // the newest brush panel; answers for an older one are dropped
-  let correcting = false; // moving parts on the low-poly model, in the build step
+  let work = 'check';   // in "Build and refine": 'check', 'parts' or 'paint'
+  let round = 0;        // the newest drawing of the page body; late answers for an older one are dropped
+  let chosenId = null;  // the build looked at and exported; null is the newest
+  let building = false;
+  let exported = false;
+  let exportButton = null;
+  let nextParts = null; // redraws the button at the foot of "Mark parts"
   let stopWatching = null;
   let savingSliders = Promise.resolve();
   let savingPaint = Promise.resolve();
@@ -57,8 +68,13 @@ export async function modelPage(id, { show, onCleanup, current }) {
   const viewerPanel = h('div', { class: 'panel' }, viewerTitle, viewerBox, legend, tools);
   const body = h('div', {});
   const tabs = h('div', {});
+  const guideBox = h('div', {});
+  const bar = h('div', { class: 'panel build-bar' });
+  bar.hidden = true;
+  const watchBar = new ResizeObserver(() => document.body.style.setProperty('--bar-height', `${bar.offsetHeight}px`));
+  watchBar.observe(bar);
   const layout = h('div', {}, body, h('div', { class: 'sticky' }, viewerPanel));
-  onCleanup(() => { if (viewer) viewer.dispose(); if (editor) editor.flush(); });
+  onCleanup(() => { watchBar.disconnect(); if (viewer) viewer.dispose(); if (editor) editor.flush(); });
 
   const reload = async () => { model = { ...(await api(`models/${id}`)), stamp: model.stamp }; };
 
@@ -114,7 +130,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
       }) }, label);
       return button;
     };
-    const apply = alignButton('Apply size and orientation', 'primary', {});
+    const apply = alignButton('Apply size and orientation', '', {});
     const detect = alignButton('Detect orientation', '', { turn: 'auto', side: 'auto' });
     // a car is longer than it is wide; if not, it was prepared facing the wrong way
     const sideways = model.info.extents[2] > model.info.extents[0];
@@ -132,6 +148,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const find = h('button', { onclick: action(async () => {
       model = { ...(await api(`models/${id}/wheels/fit`, { method: 'POST', json: {} })), stamp: model.stamp };
       drawWheels();
+      drawSteps();
     }) }, 'Find wheels automatically');
 
     // what is cut away around one hub, drawn dashed (round, or straight down below the hub)
@@ -163,6 +180,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
     async function saveWheels(previous) {
       try {
         model = { ...(await api(`models/${id}/wheels`, { method: 'PUT', json: model.wheels })), stamp: model.stamp };
+        drawSteps();
       } catch (error) {
         model.wheels = previous;
         toast(error.message, true);
@@ -229,7 +247,13 @@ export async function modelPage(id, { show, onCleanup, current }) {
           help('Use it if scraps of tyre or mud flaps stay hanging under the opening.')),
         WHEEL_GROUPS.map(([title, items]) => h('div', {}, h('h3', {}, title),
           h('div', { class: 'fields' }, items.map(([key, label]) => field(label, inputs[key], WHEEL_TIPS[key])))))),
-      nextButton('outlines', 'Next: draw the outlines →'));
+      nextButton('parts', 'Next: mark the parts →', !wrong));
+    // changed sizes do nothing until applied, so then "Apply" is the thing to press
+    const nextOn = body.querySelector('.row.next button');
+    [...Object.values(dims), turn, side, fit].forEach((control) => control.addEventListener('input', () => {
+      apply.classList.add('primary');
+      nextOn.classList.remove('primary');
+    }));
     drawWheels();
     requestAnimationFrame(drawWheels);
     showPrepared();
@@ -240,15 +264,24 @@ export async function modelPage(id, { show, onCleanup, current }) {
     editor = editor || outlineEditor(model, (spec) => {
       model.spec = spec;
       drawSteps();
-      if (viewer && tab === 'outlines') viewer.elements(elementsOf(spec), model.info.views);
+      if (viewer && tab === 'parts') viewer.elements(elementsOf(spec), model.info.views);
+      if (tab === 'parts') {
+        drawGuide();
+        nextParts?.();
+      }
+      refreshChanges();
     });
     return editor;
   }
 
-  function outlinesTab() {
+  function partsTab() {
     getEditor();
-    body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Windows, lamps, bumpers and lines'), editor.root),
-      nextButton('build', 'Next: build the model →'));
+    const foot = h('div', {});
+    nextParts = () => foot.replaceChildren(model.spec.shapes.length
+      ? nextButton('build', 'Next: build the model →')
+      : nextButton('build', 'Skip: build without parts (all paint) →', false));
+    nextParts();
+    body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Windows, lamps, bumpers and lines'), editor.root), foot);
     requestAnimationFrame(editor.redraw);
     view3d(`/api/models/${id}/view.glb?s=${model.stamp}`, 'The elements on the car', { flat: true, elements: true });
   }
@@ -268,10 +301,10 @@ export async function modelPage(id, { show, onCleanup, current }) {
   };
   const brush = { mode: 'more', radius: null, strength: null };
 
-  // Painting inside the build step: paint, rebuild, look at the error, paint again.
+  // Painting inside "Build and refine": paint, rebuild (in the bar above), look at the error, paint again.
   function showBrush(panel) {
-    const round = ++brushRound;
-    const mine = () => round === brushRound && brushing && tab === 'build' && current();
+    const drawnIn = round;
+    const mine = () => drawnIn === round && work === 'paint' && tab === 'build' && current();
     brush.radius = brush.radius || slider(0.02, 0.5, 0.01, 0.12, 'm');
     brush.strength = brush.strength || slider(0.1, 1, 0.05, 1, '');
     const status = h('span', { class: 'muted' });
@@ -288,6 +321,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const errorNote = h('div', { class: 'muted' });
     const errorLegend = h('div', {});
     const showError = h('input', { type: 'checkbox', checked: tools.surface() === 'error' && model.builds.length > 0 });
+    const latest = model.builds[0];
     const loadErrors = async () => {
       errors = errors || await api(`models/${id}/errormap`);
       return errors;
@@ -344,48 +378,16 @@ export async function modelPage(id, { show, onCleanup, current }) {
       errorNote.textContent = `Painted "more detail" on ${count} vertices that are more than ${low.toFixed(1)} mm off. Rebuild to see the effect.`;
     }) }, 'Paint where the error is high');
 
-    const latest = model.builds[0];
-    const rebuild = h('button', { class: 'primary big' }, 'Rebuild low-poly model');
-    rebuild.addEventListener('click', action(async () => {
-      rebuild.textContent = 'Building…';
-      rebuild.disabled = true;
-      try {
-        if (editor) await editor.flush();
-        await savingSliders;
-        await savingPaint;
-        await api(`models/${id}/build`, { method: 'POST', json: {} });
-        await reload();
-        if (mine()) buildTab(); // still painting: the error map is now that of the new build
-      } finally { rebuild.textContent = 'Rebuild low-poly model'; rebuild.disabled = false; }
-    }));
-    // look at the result without leaving the brush
-    let result = false;
-    const look = h('button', {}, 'Look at the low-poly result');
-    look.addEventListener('click', action(async () => {
-      result = !result;
-      look.textContent = result ? 'Back to painting' : 'Look at the low-poly result';
-      if (result) {
-        await savingPaint;
-        handle = null;
-        surfaceChanged = () => showBuild(latest);
-        showBuild(latest);
-      } else buildTab();
-    }));
-    look.disabled = !latest;
-
     panel.replaceChildren(
-      h('div', { class: 'row actions' }, rebuild, look,
-        h('button', { onclick: action(async () => { await savingPaint; brushing = false; buildTab(); }) }, 'Done')),
-      h('div', { class: 'muted' }, latest ? `Build ${latest.id}: ${latest.report.triangles_total} triangles`
-        + (latest.report.error ? `, mean error ${latest.report.error.mean_mm} mm, max ${latest.report.error.max_mm} mm` : '') : 'Not built yet.'),
       h('p', { class: 'muted' }, 'Paint on the 3D view: left button paints, right button turns, wheel zooms. Both sides are painted together. '
-        + 'The next build spends more triangles on red areas and fewer on blue ones; "Detail brush effect" in the build settings sets how much.'),
+        + 'The next build spends more triangles on red areas and fewer on blue ones; "Detail brush effect" in the build settings '
+        + '(under Check the result) sets how much.'),
       h('div', { class: 'row' }, modes, wipe, status),
       h('div', { class: 'row' }, h('label', {}, 'Radius', brush.radius.root), h('label', {}, 'Strength', brush.strength.root)),
       latest
-        ? h('div', { class: 'row' }, h('label', {}, showError, 'show the error heat map'), suggest, undoSuggestion,
+        ? h('div', { class: 'row actions' }, h('label', {}, showError, 'show the error heat map'), suggest, undoSuggestion,
           help('Shows where the low-poly model strays from the detailed mesh (the same as Surface: error heat map under the 3D view). Paint those places yourself, or let the button do it and correct the result.'))
-        : h('div', { class: 'muted' }, 'Rebuild once to get an error heat map that shows where detail is missing.'),
+        : h('div', { class: 'muted' }, 'Build once to get an error heat map that shows where detail is missing.'),
       errorLegend, errorNote,
       ...(model.painting_outdated ? [h('div', { class: 'warn' }, 'Earlier painting belongs to another size or orientation and is not used.')] : []));
     legend.hidden = true;
@@ -394,7 +396,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
     (async () => {
       await savingPaint;
       const data = await api(`models/${id}/paintmesh`);
-      if (!(await ensureViewer()) || !mine() || result) return;
+      if (!(await ensureViewer()) || !mine()) return;
       viewer.guides(null);
       const count = (weights) => `${weights.filter((w) => w > 0).length} vertices more, ${weights.filter((w) => w < 0).length} less`;
       status.textContent = count(data.weights);
@@ -410,7 +412,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
               status.textContent = `Saved: ${count(snapshot)}`;
               model.painted_vertices = snapshot.filter((w) => w).length;
               model.painting_outdated = false;
-              drawSteps();
+              await refreshChanges();
             } catch (error) {
               status.textContent = 'Not saved.';
               toast(`Could not save the painting: ${error.message}`, true);
@@ -422,20 +424,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
     })().catch((error) => toast(error.message, true));
   }
 
-  function brushPanel() {
-    const panel = h('div', {});
-    if (brushing) showBrush(panel);
-    else {
-      panel.append(h('div', { class: 'row' },
-        h('button', { class: 'primary', onclick: () => { brushing = true; correcting = false; buildTab(); } }, 'Paint detail'),
-        h('span', { class: 'muted' }, model.painted_vertices ? `${model.painted_vertices} vertices painted` : 'nothing painted'),
-        help('Paint where the next build should spend more or fewer triangles, rebuild, check the error and paint again.')));
-    }
-    return h('div', { class: 'panel' }, h('h2', {}, 'Detail brush'), panel);
-  }
-
-
-  // ------------------------------------------------ build and export
+  // ------------------------------------------------ build and refine, colours and export
   function reportBlock(build) {
     const r = build.report;
     return h('div', {},
@@ -477,8 +466,11 @@ export async function modelPage(id, { show, onCleanup, current }) {
         note.textContent = 'Saving…';
         savingSliders = savingSliders.then(async () => {
           try {
-            await api(`models/${id}/settings`, { method: 'PUT', json: { build: { [p.name]: value } } });
+            const saved = await api(`models/${id}/settings`, { method: 'PUT', json: { build: { [p.name]: value } } });
             note.textContent = 'Saved with this model.';
+            model.changes = saved.changes;
+            drawBar();
+            drawSteps();
           } catch (error) {
             note.textContent = 'Not saved.';
             toast(error.message, true);
@@ -492,9 +484,11 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const reset = h('button', { onclick: action(async () => {
       await savingSliders;
       model = { ...(await api(`models/${id}/settings`, { method: 'PUT', json: { reset_build: true } })), stamp: model.stamp };
+      drawBar();
+      drawSteps();
       refresh();
     }) }, 'Reset to defaults');
-    const details = h('details', { class: 'panel' }, h('summary', {}, 'Build settings'),
+    const details = h('details', { class: 'panel' }, h('summary', {}, 'Build settings (optional)'),
       [...groups].map(([name, rows], i) => {
         const group = h('details', { class: 'group' }, h('summary', {}, name), h('div', { class: 'form wide' }, rows));
         group.open = sliderPanel.groups?.[name] ?? i === 0;
@@ -502,7 +496,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         return group;
       }),
       h('div', { class: 'row actions' }, reset, note));
-    details.open = sliderPanel.open !== false;
+    details.open = sliderPanel.open === true;
     details.addEventListener('toggle', (event) => { if (event.target === details) sliderPanel.open = details.open; });
     return details;
   }
@@ -514,6 +508,9 @@ export async function modelPage(id, { show, onCleanup, current }) {
     const inputs = {};
     const save = async (colours) => {
       model = { ...(await api(`models/${id}/settings`, { method: 'PUT', json: { colours } })), stamp: model.stamp };
+      drawBar();
+      drawSteps();
+      drawGuide();
     };
     const rows = Object.entries(names).map(([key, label]) => {
       const colour = h('input', { type: 'color', value: model.colours[key] || fallback[key] });
@@ -531,7 +528,7 @@ export async function modelPage(id, { show, onCleanup, current }) {
         inputs[key].on.checked = key === 'paint' || Boolean(value);
         if (value) inputs[key].colour.value = value;
       }
-      toast('Colour saved; the next build uses it.');
+      toast('Colour saved; rebuild to put it on the model.');
     };
     const detect = h('button', { onclick: action(async () => {
       found.replaceChildren(h('p', { class: 'muted' }, model.score ? 'Reading the colours from the photo…' : 'Fitting the camera first; this can take a minute…'));
@@ -544,9 +541,9 @@ export async function modelPage(id, { show, onCleanup, current }) {
           h('div', { class: 'row' }, list.map((key) => h('span', { class: 'swatch' },
             h('span', { class: 'chip', style: `background:${result[key]}` }), `${names[key]} ${result[key]}`,
             h('button', { onclick: action(() => use({ [key]: result[key] })) }, 'Use'))),
-          h('button', { class: 'primary', onclick: action(() => use({ paint: result.paint, roof: result.roof, trim: result.trim })) }, 'Use all')),
+          h('button', { onclick: action(() => use({ paint: result.paint, roof: result.roof, trim: result.trim })) }, 'Use all')),
           h('div', { class: 'muted' }, `${result.roof ? '' : 'No differently coloured roof found. '}${result.trim ? '' : 'No dark lower trim found. '}`
-            + `${result.outlines_drawn ? '' : 'Draw the windows first for cleaner colours.'}`));
+            + `${result.outlines_drawn ? '' : 'Mark the windows first (step 4) for cleaner colours.'}`));
       } catch (error) {
         found.replaceChildren();
         throw error;
@@ -562,16 +559,25 @@ export async function modelPage(id, { show, onCleanup, current }) {
       .map(([key, label]) => `${label} ${build.options[key]}`).join(' · ') || 'defaults';
   }
 
+  const chosenBuild = () => model.builds.find((b) => b.id === chosenId) || model.builds[0] || null;
+
   function deleteBuild(build, label = 'Delete this build') {
     return h('button', { class: 'quiet danger', onclick: action(async () => {
       if (!await erase(`builds/${build.id}`, `Delete build #${build.id}?`)) return;
       await reload();
-      buildTab();
+      chosenId = null;
+      render();
     }) }, label);
   }
 
+  function showInCheck(build) {
+    chosenId = build.id;
+    work = 'check';
+    render();
+  }
+
   function compareTable(chosen) {
-    return h('div', { class: 'panel' }, h('h2', {}, 'Compare builds'), h('table', {},
+    return h('table', {},
       h('tr', {}, ['Build', 'Preview', 'Triangles', 'Error mean / max', 'Settings that differ from the defaults', ''].map((t) => h('th', {}, t))),
       model.builds.map((b) => h('tr', { class: chosen && b.id === chosen.id ? 'chosen' : '' },
         h('td', {}, `#${b.id}`, h('div', { class: 'muted' }, when(b.created_at)), b.options.variation ? h('span', { class: 'badge' }, 'variation') : null),
@@ -580,13 +586,83 @@ export async function modelPage(id, { show, onCleanup, current }) {
         h('td', {}, b.report.error ? `${b.report.error.mean_mm} / ${b.report.error.max_mm} mm` : '–'),
         h('td', { class: 'muted' }, changedSettings(b)),
         h('td', {}, h('div', { class: 'row' },
-          h('button', { onclick: () => buildTab(b) }, 'Show'),
-          h('button', { title: 'Put the settings of this build into the sliders', onclick: action(async () => {
+          h('button', { 'data-tip': 'Look at this build; it is also the one "Colours and export" offers', onclick: () => showInCheck(b) }, 'Show'),
+          h('button', { 'data-tip': 'Put the settings of this build into the sliders', onclick: action(async () => {
             const values = Object.fromEntries(model.build_params.filter((p) => b.options[p.name] !== undefined).map((p) => [p.name, b.options[p.name]]));
             model = { ...(await api(`models/${id}/settings`, { method: 'PUT', json: { build: values } })), stamp: model.stamp };
-            buildTab(b);
+            showInCheck(b);
           }) }, 'Use settings'),
-          deleteBuild(b, 'Delete')))))));
+          deleteBuild(b, 'Delete'))))));
+  }
+
+  // ------------------------------------------------ the one build button, and what the newest build lacks
+  async function runBuild(extra = {}) {
+    if (building) return;
+    building = true;
+    drawBar();
+    try {
+      if (editor) await editor.flush();
+      await savingSliders;
+      await savingPaint;
+      const made = await api(`models/${id}/build`, { method: 'POST', json: extra });
+      await reload();
+      chosenId = made.id;
+      exported = false;
+      if (work === 'parts') work = 'check'; // look at what the corrected parts gave
+      building = false;
+      if (current() && (tab === 'build' || tab === 'export')) render();
+      else if (current()) drawSteps();
+    } finally {
+      building = false;
+      if (current()) drawBar();
+    }
+  }
+
+  async function refreshChanges() {
+    try {
+      model.changes = (await api(`models/${id}/changes`)).changes;
+    } catch (error) {
+      console.warn(error);
+      return;
+    }
+    if (!current()) return;
+    drawBar();
+    drawSteps();
+    if (tab === 'build' || tab === 'export') drawGuide();
+  }
+
+  // Steps 5 and 6 share this bar: the same button in the same place builds and rebuilds.
+  function drawBar() {
+    bar.hidden = tab !== 'build' && tab !== 'export';
+    if (bar.hidden) return;
+    const latest = model.builds[0];
+    const stale = latest ? model.changes : [];
+    const needed = !latest || stale.length > 0;
+    const button = h('button', { class: `big${needed ? ' primary' : ''}`, disabled: building,
+      'data-tip': 'Makes a new low-poly model from the size, wheels, parts, painted detail, settings and colours as they are now. Every build is kept.',
+      onclick: action(() => runBuild()) }, building ? 'Building…' : (latest ? 'Rebuild low-poly model' : 'Build low-poly model'));
+    const state = h('div', { class: 'state' },
+      h('div', {}, latest ? `Newest: build ${latest.id}, ${latest.report.triangles_total} triangles, checks ${latest.report.passed ? 'passed' : 'failed'}`
+        + (latest.report.error ? `, mean error ${latest.report.error.mean_mm} mm` : '') : 'Not built yet.'),
+      latest ? h('div', { class: stale.length ? 'warn' : 'muted' }, stale.length
+        ? `Changed since that build: ${stale.join(', ')}. Rebuild to see it.` : 'It includes all your changes; no rebuild needed.') : null,
+      model.spec.shapes.length ? null : h('div', { class: 'warn' }, 'No parts marked (step 4): the model will be all paint.'),
+      model.painted_vertices ? h('div', { class: 'muted' }, `A build uses ${model.painted_vertices} painted vertices.`) : null);
+    const modes = h('div', { class: 'row segmented modes' }, WORK.map(([key, label, tipText]) => h('button', {
+      class: key === work ? 'on' : '', 'aria-pressed': String(key === work), 'data-tip': tipText,
+      disabled: key === 'parts' && !latest,
+      onclick: action(async () => {
+        await savingPaint;
+        if (editor) await editor.flush();
+        work = key;
+        if (key !== 'check') chosenId = null; // parts and painting work on the newest build
+        render();
+      }),
+    }, label)), h('span', { class: 'muted' }, 'Repeat: check, fix parts or paint, rebuild.'));
+    const onward = tab === 'build' && !needed && work === 'check'
+      ? h('button', { class: 'primary', onclick: () => go('export') }, 'Next: colours and export →') : null;
+    bar.replaceChildren(h('div', { class: 'row' }, button, state, onward), ...(tab === 'build' ? [modes] : []));
+    exportButton?.classList.toggle('primary', !needed);
   }
 
   // ------------------------------------------------ correcting parts on the low-poly model
@@ -597,10 +673,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
   }
 
   async function showCorrecting(build, panel) {
+    const drawnIn = round;
+    const mine = () => drawnIn === round && work === 'parts' && tab === 'build' && current();
     const parts = getEditor();
     await view3d(`/api/builds/${build.id}/model.glb`, `Parts on build ${build.id}: click one, then drag its points`,
       { flat: true, elements: true, plain: true });
-    if (!viewer || tab !== 'build' || !correcting) return;
+    if (!viewer || !mine()) return;
     const on3d = viewer.partsEditor({
       select: parts.select, begin: parts.begin, move: parts.move, end: parts.end, insert: parts.insert,
       remove: parts.remove, undo: parts.undo, redo: parts.redo,
@@ -650,24 +728,12 @@ export async function modelPage(id, { show, onCleanup, current }) {
     coloured.addEventListener('change', () => update());
     const snap = h('input', { type: 'checkbox', checked: true });
     snap.addEventListener('change', () => on3d.snap(snap.checked));
-    const rebuild = h('button', { class: 'primary' }, 'Rebuild with these parts');
-    rebuild.addEventListener('click', action(async () => {
-      rebuild.textContent = 'Building…';
-      try {
-        await parts.flush();
-        await savingSliders;
-        await savingPaint;
-        await api(`models/${id}/build`, { method: 'POST', json: {} });
-        await reload();
-        correcting = false;
-        if (current() && tab === 'build') buildTab(model.builds[0]);
-      } finally { rebuild.textContent = 'Rebuild with these parts'; }
-    }));
     panel.replaceChildren(
-      h('div', { class: 'row actions' },
+      h('div', { class: 'row' },
         model.segmentation_missing
-          ? h('button', { class: 'primary', onclick: action(() => parts.findParts(false)) }, 'Find parts automatically')
-          : h('button', { class: 'primary', onclick: action(() => parts.findParts(true)) }, 'Segment this car and find parts'),
+          ? h('button', { onclick: action(() => parts.findParts(false)) }, 'Find parts automatically')
+          : h('button', { 'data-tip': 'Runs the part finder and also segments the newest build. It uses the graphics card and takes a few minutes the first time for each build.',
+            onclick: action(() => parts.findParts(true)) }, 'Segment this car and find parts'),
         model.segmentation_missing ? help(`Segmentation of the low-poly triangles is not installed (${model.segmentation_missing}); run setup.ps1 -Parts.`)
           : h('button', { onclick: action(() => parts.findParts(false)) }, 'Find without segmenting'),
         h('button', { onclick: parts.undo }, 'Undo'), h('button', { onclick: parts.redo }, 'Redo')),
@@ -684,51 +750,94 @@ export async function modelPage(id, { show, onCleanup, current }) {
         h('li', {}, 'Double-click near an edge to add a point; Delete removes the point or the part; hold Alt to place freely.'),
         h('li', {}, 'Drag anywhere else to turn the car. Changes are saved by themselves; rebuild to cut them into the model.'),
         h('li', {}, 'What should be where comes from the detailed mesh and the photo; segmentation then fits it to the low-poly triangles.')),
-      h('div', { class: 'row actions' }, rebuild,
-        h('button', { onclick: action(async () => { await parts.flush(); correcting = false; buildTab(build); }) }, 'Done')));
+      h('p', { class: 'muted' }, 'These are the same parts as in step 4. Press "Rebuild low-poly model" above to cut the changes into the model.'));
     if (stopWatching) stopWatching();
     stopWatching = parts.watch(update);
     update();
   }
 
-  function correctPanel(build) {
-    const panel = h('div', {});
-    const start = h('button', { class: 'primary', onclick: () => { correcting = true; brushing = false; buildTab(build); } }, 'Find and correct parts on this model');
-    if (correcting) showCorrecting(build, panel).catch((error) => toast(error.message, true));
-    else panel.append(h('div', { class: 'row' }, start, help('Shows the windows, lamps and other parts on the low-poly car. Find them automatically, drag their points, then rebuild.')));
-    return h('div', { class: 'panel' }, h('h2', {}, 'Parts'), panel);
+  // ------------------------------------------------ step 5: build and refine
+  function checkPanels(build) {
+    const amount = h('input', { type: 'number', value: settings.vary_build, min: 0, max: 0.5, step: 0.05 });
+    const vary = h('button', { 'data-tip': 'Build again with the settings moved a little; every build is kept',
+      onclick: action(() => runBuild({ variation: { amount: Number(amount.value) } })) }, 'Build variation');
+    let heat = null;
+    if (build) {
+      if (build.report.error) {
+        heat = h('input', { type: 'checkbox', checked: tools.surface() === 'error' });
+        heat.addEventListener('change', () => { tools.setSurface(heat.checked ? 'error' : 'original'); showBuild(build); });
+      }
+      surfaceChanged = () => {
+        if (heat) heat.checked = tools.surface() === 'error';
+        showBuild(build);
+      };
+    }
+    return [
+      build ? h('div', { class: 'panel' },
+        h('h2', {}, `Build ${build.id}`, build.id === model.builds[0].id ? '' : ` (older; the newest is ${model.builds[0].id})`),
+        heat ? h('div', { class: 'row' }, h('label', {}, heat, 'show the error heat map'),
+          help('Colours the car by how far it strays from the detailed mesh. The same as Surface: error heat map under the 3D view.')) : null,
+        h('img', { class: 'preview', src: `/api/builds/${build.id}/preview.jpg`, alt: 'two views of the built model' }),
+        build.report.game ? null : h('div', { class: 'warn' }, 'Made before builds followed the game’s file layout: the game cannot read it. Build again.'),
+        reportBlock(build),
+        h('div', { class: 'row actions' }, deleteBuild(build),
+          model.builds.length > 1 ? h('button', { class: 'quiet danger', onclick: action(async () => {
+            if (!await erase(`models/${id}/builds`, `Delete every build of this game model (${model.builds.length} shown)?`)) return;
+            await reload();
+            chosenId = null;
+            render();
+          }) }, 'Delete all builds') : null))
+        : h('div', { class: 'panel' }, h('p', { class: 'muted' }, 'The result appears here after the first build. '
+          + 'You may paint detail before it, but it is easier afterwards, with the error heat map.')),
+      sliderPanel(() => render()),
+      h('div', { class: 'panel' }, h('h2', {}, 'Variations and earlier builds'),
+        h('div', { class: 'row' }, vary, h('label', {}, '±', amount), help('Build variation moves the surface settings by up to this share.')),
+        model.builds.length > 1 ? compareTable(build) : null),
+    ];
   }
 
-  function buildTab(chosen = null) {
-    stopCorrecting();
-    drawSteps();
-    brushRound += 1;
-    surfaceChanged = () => {};
-    const build = chosen || model.builds[0] || null;
-    const amount = h('input', { type: 'number', value: settings.vary_build, min: 0, max: 0.5, step: 0.05 });
-    const run = (button, label, extra) => action(async () => {
-      button.textContent = 'Building…';
-      try {
-        if (editor) await editor.flush();
-        await savingSliders;
-        await savingPaint;
-        const made = await api(`models/${id}/build`, { method: 'POST', json: extra() });
-        await reload();
-        if (current() && tab === 'build') buildTab(made);
-      } finally { button.textContent = label; }
-    });
-    const button = h('button', { class: 'primary' }, 'Build low-poly model');
-    button.addEventListener('click', run(button, 'Build low-poly model', () => ({})));
-    const vary = h('button', { title: 'Build again with the settings moved a little; every build is kept' }, 'Build variation');
-    vary.addEventListener('click', run(vary, 'Build variation', () => ({ variation: { amount: Number(amount.value) } })));
+  function buildTab() {
+    const build = chosenBuild();
+    if (work === 'parts' && !build) work = 'check';
+    layout.className = work === 'check' ? 'split' : 'split correcting';
+    if (work === 'paint') {
+      const inner = h('div', {});
+      body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Detail brush'), inner));
+      showBrush(inner); // draws its own mesh
+    } else if (work === 'parts') {
+      const inner = h('div', {});
+      body.replaceChildren(h('div', { class: 'panel' }, h('h2', {}, 'Parts on the low-poly car'), inner));
+      showCorrecting(model.builds[0], inner).catch((error) => toast(error.message, true));
+    } else {
+      body.replaceChildren(...checkPanels(build).filter(Boolean));
+      if (build) showBuild(build);
+      else showPrepared();
+    }
+  }
 
+  // ------------------------------------------------ step 6: colours and export
+  function exportTab() {
+    const build = chosenBuild();
+    layout.className = 'split';
+    if (!build) {
+      body.replaceChildren(colourPanel(), h('div', { class: 'panel' }, h('h2', {}, 'Export'),
+        h('p', { class: 'muted' }, 'Nothing to export yet: press "Build low-poly model" above.')));
+      showPrepared();
+      return;
+    }
+    const which = h('select', {}, model.builds.map((b, i) => h('option', { value: b.id },
+      `build ${b.id}${i ? '' : ' (newest)'} · ${b.report.triangles_total} triangles · ${b.report.passed ? 'passed' : 'failed'}`)));
+    which.value = build.id;
+    which.addEventListener('change', () => { chosenId = Number(which.value); render(); });
     const name = h('input', { value: model.vehicle_name, maxlength: 120, size: 32 });
     const done = h('div', {});
     const send = async (extra) => {
       const result = await api(`builds/${build.id}/export`, { method: 'POST', json: { name: name.value, ...extra } });
       done.replaceChildren(h('p', {}, `Exported to ${result.folder}:`), h('ul', {}, result.files.map((f) => h('li', {}, f))));
+      exported = true;
+      drawSteps();
     };
-    const exportButton = h('button', { class: 'primary', onclick: action(async () => {
+    exportButton = h('button', { class: `big${model.changes.length ? '' : ' primary'}`, onclick: action(async () => {
       const extra = {};
       if (!build.report.passed) {
         if (!confirm('This build did not pass its checks. Export it anyway?')) return;
@@ -741,84 +850,126 @@ export async function modelPage(id, { show, onCleanup, current }) {
         await send({ ...extra, replace: true });
       }
     }) }, 'Export');
-
-    button.classList.add('big');
-    layout.className = brushing || (correcting && build) ? 'split correcting' : 'split';
-    body.replaceChildren(...(brushing ? [brushPanel()] : correcting && build ? [correctPanel(build)] : [
-      h('div', { class: 'panel row' }, button, vary, h('label', {}, '±', amount), help('Build variation moves the surface settings by up to this share.'),
-        model.painted_vertices ? h('span', { class: 'muted' }, `uses ${model.painted_vertices} painted vertices`) : null,
-        model.spec.shapes.length ? null : h('span', { class: 'warn' }, 'No outlines drawn: the model will be all paint.')),
-      brushPanel(),
-      build ? correctPanel(build) : null,
-      colourPanel(),
-      sliderPanel(() => buildTab(build)),
-      build ? h('div', { class: 'panel' }, h('h2', {}, `Build ${build.id}`),
-        h('div', { class: 'row' }, deleteBuild(build),
-          model.builds.length > 1 ? h('button', { class: 'quiet danger', onclick: action(async () => {
-            if (!await erase(`models/${id}/builds`, `Delete every build of this game model (${model.builds.length} shown)?`)) return;
-            await reload();
-            buildTab();
-          }) }, 'Delete all builds') : null),
-        h('img', { class: 'preview', src: `/api/builds/${build.id}/preview.jpg`, alt: 'two views of the built model' }),
-        build.report.game ? null : h('div', { class: 'warn' }, 'Made before builds followed the game’s file layout: the game cannot read it. Build again.'),
-        reportBlock(build),
-        build.report.error ? h('div', { class: 'muted' }, 'To see the error on the model, choose Surface: error heat map under the 3D view.') : null,
-        h('div', { class: 'row' }, h('a', { href: `/api/builds/${build.id}/model.glb` }, 'Download GLB'),
-          h('a', { href: `/api/builds/${build.id}/manifest.json`, target: '_blank' }, 'Build record')),
-        h('div', { class: 'row' }, h('label', {}, 'Export name', name), exportButton),
-        h('div', { class: 'muted' }, 'Writes the model, a preview, a provenance file, index.json and CREDITS.md to the export folder set in Settings.'),
-        done) : null,
-      model.builds.length > 1 ? compareTable(build) : null,
-    ].filter(Boolean)));
-    if (brushing) return; // the brush draws its own mesh
-    if (!build) showPrepared();
-    else if (!correcting) {
-      surfaceChanged = () => showBuild(build);
-      showBuild(build);
-    }
+    body.replaceChildren(colourPanel(), h('div', { class: 'panel' }, h('h2', {}, 'Export'),
+      h('div', { class: 'row' }, h('label', {}, 'Build', which),
+        help('The newest build is the usual choice. Changed colours and other changes are in a build only after rebuilding.')),
+      h('img', { class: 'preview', src: `/api/builds/${build.id}/preview.jpg`, alt: 'two views of the built model' }),
+      build.report.game ? null : h('div', { class: 'warn' }, 'Made before builds followed the game’s file layout: the game cannot read it. Build again.'),
+      reportBlock(build),
+      h('div', { class: 'row actions' }, h('a', { href: `/api/builds/${build.id}/model.glb` }, 'Download GLB'),
+        h('a', { href: `/api/builds/${build.id}/manifest.json`, target: '_blank' }, 'Build record')),
+      h('div', { class: 'row actions' }, h('label', {}, 'Export name', name), exportButton),
+      h('div', { class: 'muted' }, 'Writes the model, a preview, a provenance file, index.json and CREDITS.md to the export folder set in Settings.'),
+      done));
+    surfaceChanged = () => showBuild(build);
+    showBuild(build);
   }
 
+  // ------------------------------------------------ steps
   const go = action(async (key) => {
     if (editor) await editor.flush();
     await savingPaint;
+    if (key === 'photos' || key === 'shape') {
+      location.hash = `#/vehicle/${model.vehicle_id}?step=${key}`;
+      return;
+    }
     tab = key;
     render();
     window.scrollTo(0, 0);
   });
-  function nextButton(key, label) {
-    return h('div', { class: 'row next' }, h('button', { class: 'primary', onclick: () => go(key) }, label));
+  function nextButton(key, label, main = true) {
+    return h('div', { class: 'row next' }, h('button', { class: main ? 'primary' : '', onclick: () => go(key) }, label));
+  }
+
+  function drawGuide() {
+    const open = model.spec.shapes.filter((shape) => shape.source).length;
+    const latest = model.builds[0];
+    let text;
+    if (tab === 'size') {
+      text = {
+        purpose: 'The car gets its real size, and you show where the build puts its clean wheels.',
+        next: 'Type the measurements and press Apply if you changed them. Check that the side view shows the car from the side, nose to the right, and that the red circles sit on the tyres.',
+        done: 'size, direction and wheel circles are right.',
+      };
+    } else if (tab === 'parts') {
+      let next = 'Add or move anything still missing, then go on to build.';
+      if (!model.spec.shapes.length) next = 'Press "Find parts automatically", or place them yourself with the Add and Draw buttons.';
+      else if (open) next = `Check the ${open} proposal(s) in all three views: move them, press "Looks right", or remove them.`;
+      text = {
+        optional: true,
+        purpose: 'Say where windows, lamps, plates, bumpers and trim are. Without them the whole car is paint.',
+        next,
+        done: 'the parts you care about are marked. Segmenting needs a built car, so it comes in step 5 under "Fix parts on the car".',
+      };
+    } else if (tab === 'build') {
+      let next = 'Turn the car and look at the error heat map. Wrong windows or lamps: "Fix parts on the car". Shape lost somewhere: "Paint detail". Happy: go on to export.';
+      if (!latest) next = 'Press "Build low-poly model" below.';
+      else if (work === 'parts') next = 'Click a part on the car and drag its points, or segment and find parts again. Then press Rebuild.';
+      else if (work === 'paint') next = 'Paint "more detail" where the error is high (or let the button suggest it). Then press Rebuild.';
+      else if (model.changes.length) next = 'Press "Rebuild low-poly model" below to see your changes.';
+      text = {
+        purpose: 'Make the low-poly car, then improve it as often as you like. Fixing parts and painting detail are optional.',
+        next,
+        done: 'the newest build includes all your changes, passes its checks and looks right to you.',
+      };
+    } else {
+      let next = 'Pick other colours if you like (that needs a rebuild), then press Export.';
+      if (!latest) next = 'Press "Build low-poly model" below first.';
+      else if (model.changes.length) next = 'Press "Rebuild low-poly model" so that the model includes your changes, then Export.';
+      text = {
+        purpose: 'Choose the colours and write the finished model to the export folder.',
+        next,
+        done: 'the export lists its files. Changing colours is optional.',
+      };
+    }
+    guideBox.replaceChildren(guide(tab, text));
   }
 
   function render() {
+    if (!current()) return; // a late answer after the page was left
     stopCorrecting();
-    if (tab !== 'build') { correcting = false; brushing = false; brushRound += 1; }
+    round += 1;
+    if (tab !== 'build') work = 'check';
     surfaceChanged = () => {};
+    exportButton = null;
+    nextParts = null;
+    lastStep.set(id, tab);
+    history.replaceState(null, '', `#/model/${id}?step=${tab}`);
     drawSteps();
-    // size and build: controls beside the 3D view; outlines need the whole width
-    layout.className = tab === 'size' || tab === 'build' ? 'split' : `stacked ${tab}`;
+    drawGuide();
+    drawBar();
     legend.hidden = true;
-    ({ size: sizeTab, outlines: outlinesTab, build: () => buildTab() })[tab]();
+    // outlines need the whole width; the other steps have their controls beside the 3D view
+    layout.className = tab === 'parts' ? 'stacked' : 'split';
+    ({ size: sizeTab, parts: partsTab, build: buildTab, export: exportTab })[tab]();
   }
 
   function drawSteps() {
     const count = model.spec.shapes.length;
-    tabs.replaceChildren(stepsNav([
-      { key: 'size', label: 'Size and wheels', note: `${model.align.dims.length} m long` },
-      { key: 'outlines', label: 'Outlines', note: count ? `${count} shape(s)` : 'none yet', done: count > 0 },
-      { key: 'build', label: 'Build and export', note: model.builds.length ? `${model.builds.length} build(s)` : 'not built', done: model.builds.length > 0 },
-    ], tab, go));
+    const open = model.spec.shapes.filter((shape) => shape.source).length;
+    const latest = model.builds[0];
+    const stale = Boolean(latest && model.changes.length);
+    tabs.replaceChildren(workflowNav({
+      photos: { note: 'on the vehicle page', done: true },
+      shape: { note: `mesh #${model.job_id}`, done: true },
+      size: { note: `${model.align.dims.length} m long`, done: Boolean(latest) },
+      parts: { note: count ? `${count} shape(s)${open ? `, ${open} to check` : ''}` : 'optional, none yet', done: count > 0 && !open },
+      build: { note: latest ? (stale ? 'rebuild needed' : `build ${latest.id} up to date`) : 'not built', done: Boolean(latest) && !stale },
+      export: { note: exported && !stale ? 'exported' : 'finish here', done: exported && !stale },
+    }, tab, go));
   }
 
   show(
     h('div', { class: 'row page-head' }, h('a', { class: 'back', href: `#/vehicle/${model.vehicle_id}` }, '← vehicle'),
       h('h1', {}, `Game model: ${model.vehicle_name}`),
       h('a', { class: 'push', href: `#/job/${model.job_id}` }, 'shape job'),
+      h('a', { href: `#/align/${model.job_id}`, 'data-tip': 'Set the camera of the photo by hand; finding parts, orientation and photo colours use it' }, 'align camera'),
       h('a', { href: `#/logs?file=jobs/model-${id}.log` }, 'log'),
       h('button', { class: 'quiet danger', 'data-tip': 'Size, wheels, outlines, painting and builds. The shape mesh stays.', onclick: action(async () => {
         if (await erase(`models/${id}`, 'Delete this game model with its outlines, painted detail and builds? The shape mesh is kept.')) {
           location.hash = `#/vehicle/${model.vehicle_id}`;
         }
       }) }, 'Delete game model')),
-    tabs, layout);
+    tabs, guideBox, bar, layout);
   render();
 }

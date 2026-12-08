@@ -128,7 +128,7 @@ button.danger:hover:not(:disabled) { color: #b00020; border-color: #b00020; }
 .row.actions { margin-top: 10px; }
 .row.next { justify-content: flex-end; margin-bottom: 16px; }
 .steps { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
-.steps .step { flex: 1 1 180px; display: flex; gap: 10px; align-items: center; text-align: left; padding: 8px 12px; }
+.steps .step { flex: 1 1 165px; display: flex; gap: 8px; align-items: center; text-align: left; padding: 8px 10px; }
 .step small { display: block; color: var(--muted); font-size: 12px; }
 .step.current { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
 .step-number { display: inline-flex; width: 26px; height: 26px; flex: none; align-items: center; justify-content: center; border-radius: 50%; border: 1px solid var(--line); font-weight: 700; }
@@ -186,3 +186,16 @@ details.group .form { margin-top: 8px; }
 .align-control .slider .unit { width: 10px; flex: none; }
 .stage .cut-line { fill: none; stroke: #d1242f; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; pointer-events: none; }
 .stage .handle.grip { cursor: nwse-resize; }
+
+.guide { background: #eef4ff; border: 1px solid #c9d9f6; border-radius: 8px; padding: 10px 16px; margin-bottom: 12px; }
+.guide h2 { display: flex; gap: 10px; align-items: center; margin-bottom: 4px; }
+.guide h2 .badge { color: var(--muted); font-weight: 400; }
+.guide dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 14px; margin: 0; }
+.guide dt { color: var(--muted); font-weight: 600; }
+.guide dd { margin: 0; }
+.build-bar { position: sticky; top: 45px; z-index: 5; padding: 10px 16px; box-shadow: 0 3px 10px #0000000f; }
+.build-bar[hidden] { display: none; }
+.build-bar .state { flex: 1 1 260px; }
+.build-bar .modes { margin-top: 8px; }
+.build-bar:not([hidden]) ~ .split > .sticky { top: calc(56px + var(--bar-height, 0px)); }
+@media (max-height: 860px) { .build-bar, .build-bar:not([hidden]) ~ .split > .sticky { position: static; } }
