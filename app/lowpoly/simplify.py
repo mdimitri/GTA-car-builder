@@ -8,6 +8,7 @@ A weight per vertex (from the detail brush) multiplies that vertex's quadric and
 above 1 makes collapses there dearer, below 1 cheaper, so the triangle budget moves to the heavier areas.
 """
 import heapq
+import math
 
 import numpy as np
 
@@ -19,9 +20,12 @@ SLIVER_WEIGHT = 2e-7
 
 class Simplifier:
     def __init__(self, verts, faces, labels=None, mirror_plane=False, boundary_weight=BOUNDARY_WEIGHT,
-                 seam_weight=SEAM_WEIGHT, flip_limit=FLIP_LIMIT, sliver_weight=SLIVER_WEIGHT, weights=None):
+                 seam_weight=SEAM_WEIGHT, flip_limit=FLIP_LIMIT, sliver_weight=SLIVER_WEIGHT, weights=None,
+                 max_edge=0.0, min_angle=0.0):
         self.mirror_plane = mirror_plane          # z = 0 is a symmetry plane: nothing crosses or leaves it
         self.flip_limit, self.sliver_weight = float(flip_limit), float(sliver_weight)
+        self.max_edge2 = float(max_edge) ** 2                 # 0 = no limit
+        self.min_cos = math.cos(math.radians(min_angle)) if min_angle > 0 else None
         v = np.asarray(verts, np.float64)
         f = np.asarray(faces, np.int64)
         a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
@@ -140,6 +144,23 @@ class Simplifier:
         l1 = n1[0]**2 + n1[1]**2 + n1[2]**2
         return dot <= 0 or dot * dot < self.flip_limit * l0 * l1
 
+    def _breaks(self, face, moved, new):
+        """True if the moved face passes a shape limit by more than it did before."""
+        old = [self.p[i] for i in face]
+        now = [new if i in moved else self.p[i] for i in face]
+
+        def measure(t):
+            sides = [sum((a - b) ** 2 for a, b in zip(t[i], t[i - 2])) for i in range(3)]   # squared
+            a, b, c = sorted(sides)
+            # cosine of the smallest corner, which is opposite the shortest side
+            cos = (b + c - a) / (2 * math.sqrt(b * c)) if b * c > 0 else 1.0
+            return c, cos
+
+        (long0, cos0), (long1, cos1) = measure(old), measure(now)
+        if self.max_edge2 and long1 > self.max_edge2 and long1 > long0 * (1 + 1e-9):
+            return True
+        return self.min_cos is not None and cos1 > self.min_cos and cos1 > cos0 + 1e-12
+
     def run(self, target, progress=None):
         """Collapse until at most `target` faces remain. Can be called again with a lower target.
 
@@ -160,6 +181,9 @@ class Simplifier:
                 continue
             moved = (u, v)
             if any(self._flips(faces[f], moved, new) for f in (vf[u] ^ vf[v])):
+                continue
+            if ((self.max_edge2 or self.min_cos is not None)
+                    and any(self._breaks(faces[f], moved, new) for f in (vf[u] ^ vf[v]))):
                 continue
             for f in shared:
                 for i in faces[f]:

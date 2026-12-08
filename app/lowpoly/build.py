@@ -321,9 +321,12 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
     say(text, 0.4)
     simplifier = Simplifier(v, f, labels, mirror_plane=True, boundary_weight=p["boundary_weight"],
                             seam_weight=p["seam_weight"], flip_limit=p["min_quality"],
-                            sliver_weight=p["sliver_weight"] * 1e-7, weights=multiplier)
+                            sliver_weight=p["sliver_weight"] * 1e-7, weights=multiplier,
+                            max_edge=p["max_edge_mm"] / 1000, min_angle=p["min_angle_deg"])
     simplifier.run(goal, progress=lambda n: say(f"{text}: now {2 * n:,}",
                                                 0.4 + 0.35 * (before - n) / max(1, before - goal)))
+    held_back = simplifier.count > goal and (p["max_edge_mm"] or p["min_angle_deg"])
+    left = 2 * simplifier.count
     v, f, labels = simplifier.indexed()
     trace("simplified")
     v = np.array(v, float)
@@ -362,6 +365,9 @@ def build(half_v, half_f, wheels, spec, options, out_path, weights=None, heat_pa
         report["warnings"].append("Shape(s) " + ", ".join(map(str, untouched)) + " did not touch the visible surface.")
     report["panels"] = len(panels)
     report["painted_vertices"] = painted
+    if held_back:
+        report["warnings"].append(f"The shape limits (longest edge, smallest corner) stopped simplification at about "
+                                  f"{left:,} body triangles instead of {2 * goal:,}.")
     trace("checked")
 
     say("Low-poly: measuring the distance to the prepared mesh", 0.85)

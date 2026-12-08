@@ -34,7 +34,7 @@ Double-click `run.bat`. It starts the server on `127.0.0.1` (this computer only)
    - **Detail brush**: paint "more detail" or "less detail" on the mesh; both sides are painted together and the next
      build moves triangles accordingly.
    - **Build and export**: about 3,200 triangles with four separate wheels, then checks (triangle limit, mirror
-     pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, shading,
+     pairs, stray glass, how well glass matches the outlines). Sliders set the budget, the simplifier, limits on the longest triangle edge and sharpest corner (off at 0), shading,
      denoising and panel flattening (both off at 0, the default) and are saved per model. **Build variation** builds
      again with slightly changed settings; every build is kept and compared in a table. An error heat map shows the
      distance to the prepared mesh in mm. **Take colours from the photo** suggests paint, roof and trim colour. **Export** writes `<name>/<name>.glb`, a preview, a

@@ -169,6 +169,22 @@ class MeasureTests(unittest.TestCase):
         out = simplifier.indexed()[0]
         self.assertGreater((out[:, 0] > 0.05).sum(), 2 * (out[:, 0] < -0.05).sum())
 
+    def test_shape_limits_are_kept(self):
+        v, f = grid(41, 21, lambda x, z: np.zeros_like(x))   # 5 cm cells
+
+        def longest_and_sharpest(max_edge=0.0, min_angle=0.0):
+            simplifier = Simplifier(v, f, max_edge=max_edge, min_angle=min_angle)
+            simplifier.run(20)
+            t = simplifier.triangles()
+            sides = np.linalg.norm(t - np.roll(t, 1, axis=1), axis=2)
+            a, b, c = np.sort(sides, axis=1).T
+            return sides.max(), np.degrees(np.arccos(np.clip((b * b + c * c - a * a) / (2 * b * c), -1, 1))).min(), len(t)
+
+        free = longest_and_sharpest()
+        self.assertLessEqual(longest_and_sharpest(max_edge=0.3)[0], 0.3 + 1e-9)
+        self.assertGreater(longest_and_sharpest(max_edge=0.3)[2], free[2])
+        self.assertGreaterEqual(longest_and_sharpest(min_angle=20)[1], 20 - 1e-6)
+
 
 def stepped_body():
     """Not symmetric front to back, so that a camera fit has one answer."""

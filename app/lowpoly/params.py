@@ -30,6 +30,12 @@ PARAMS = (
        "Extra cost for long edges, so flat areas collapse evenly instead of into long thin triangles."),
     _p("detail_factor", "Detail brush effect", "x", 1, 50, 1, 8,
        "Cost multiplier of a fully painted 'more detail' area; 'less detail' divides by it.", vary=False),
+    _p("max_edge_mm", "Longest edge", "mm (0 = off)", 0, 2000, 25, 0,
+       "Simplification may not make a body triangle edge longer than this. If the limit stops it early, the build "
+       "keeps more triangles and says so.", group="Shape limits"),
+    _p("min_angle_deg", "Smallest corner", "degrees (0 = off)", 0, 30, 1, 0,
+       "Simplification may not make a body triangle with a sharper corner than this (against thin slivers). "
+       "Can also stop it early.", group="Shape limits"),
     _p("crease_deg", "Crease angle", "degrees", 10, 90, 1, 40,
        "Faces meeting at a sharper angle than this are shaded with a hard edge.", group="Shading and outlines"),
     _p("cut_tolerance_mm", "Outline cut reach", "mm", 0, 30, 0.5, 4,
